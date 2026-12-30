@@ -1,4 +1,5 @@
 import type { Analysis, ChangedFile, ChangedRisk, CodeGraph, GraphDiff, GraphNode } from './schema.js';
+import { compareSteps } from './steps.js';
 
 const isFunction = (n: GraphNode) =>
   (n.type === 'function' || n.type === 'service' || n.type === 'middleware') && n.metadata.role !== 'module' && n.metadata.role !== 'external';
@@ -52,8 +53,12 @@ export function diffGraphs(base: Analysis, head: Analysis, files: ChangedFile[])
     }
   }
   const functions: GraphDiff['functions'] = [];
-  const add = (n: GraphNode, id: string, change: 'added' | 'changed' | 'removed') =>
-    functions.push({ id, label: n.label, type: n.type, filePath: n.filePath, startLine: n.startLine, change });
+  const add = (n: GraphNode, id: string, change: 'added' | 'changed' | 'removed') => {
+    const flow = change === 'removed' ? null : head.flow(id);
+    const old = before.get(id);
+    const steps = flow ? compareSteps(old ? base.flow(old.id) : null, flow) : undefined;
+    functions.push({ id, label: n.label, type: n.type, filePath: n.filePath, startLine: n.startLine, change, steps });
+  };
   for (const [id, n] of after) if (isFunction(n) && edited.has(n.filePath) && (!before.has(id) || touched.has(id))) add(n, id, before.has(id) ? 'changed' : 'added');
   for (const [id, n] of before) if (isFunction(n) && edited.has(n.filePath) && !after.has(id)) add(n, id, 'removed');
 

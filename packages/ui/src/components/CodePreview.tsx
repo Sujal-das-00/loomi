@@ -16,7 +16,7 @@ const STEP = 200;
 
 /** Files are cached per scan; a new scan passes a new `version`. */
 const cache = new Map<string, Promise<string>>();
-function load(version: string, file: string) {
+export function loadSource(version: string, file: string) {
   const key = `${version}\0${file}`;
   let text = cache.get(key);
   if (!text) {
@@ -39,7 +39,7 @@ export function CodePreview({ range, version, risky, around = AROUND }: { range:
   useEffect(() => {
     let live = true;
     setError(null);
-    load(version, file).then(
+    loadSource(version, file).then(
       (value) => live && setText({ file, value }),
       (e: Error) => live && setError(e.message),
     );

@@ -7,6 +7,13 @@ import { kindOf } from '../lib/scene';
 import { ChangeTag } from './ChangeTag';
 import { DiffView, isGenerated } from './DiffView';
 import { KindIcon } from './KindIcon';
+import { StepReview } from './StepReview';
+
+/** What is open: a file, and one of its functions. `null` is the whole file, and nothing means the function most worth a look. */
+export interface ReviewSpot {
+  path: string;
+  fn?: string | null;
+}
 
 interface Props {
   index: GraphIndex;
@@ -16,9 +23,11 @@ interface Props {
   review: Review | null;
   busy: boolean;
   error: string | null;
-  /** The open file, or null for the summary. */
-  path: string | null;
-  onPath: (path: string | null) => void;
+  /** What is open, or null for the summary. */
+  spot: ReviewSpot | null;
+  onSpot: (spot: ReviewSpot | null) => void;
+  /** Leaves for the steps of a function on the map. */
+  onInside: (id: string) => void;
   onBase: (ref: string) => void;
   onImpact: (id: string) => void;
   onEndpoint: (node: GraphNode) => void;
@@ -30,9 +39,15 @@ interface Props {
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 const CODE = /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte|astro)$/;
 
-export function ReviewScreen({ index, info, base, review, busy, error, path, onPath: setPath, onBase, onImpact, onEndpoint, onClose, sidebar }: Props) {
+export function ReviewScreen({ index, info, base, review, busy, error, spot, onSpot, onInside, onBase, onImpact, onEndpoint, onClose, sidebar }: Props) {
   const [viewed, setViewed] = useViewed(index.graph.root);
+  const path = spot?.path ?? null;
+  const setPath = (next: string | null) => onSpot(next === null ? null : { path: next });
   const file = review?.files.find((f) => f.path === path) ?? null;
+  const fresh = useMemo(() => review?.risks.filter((r) => r.change === 'new' && r.filePath === path) ?? [], [review, path]);
+  /** Changed functions whose steps can be drawn next to their code. */
+  const drawn = useMemo(() => (file && review && !file.truncated ? functionsIn(file, review).filter((f) => f.steps && index.nodes.has(f.id)) : []), [file, review, index]);
+  const fn = spot?.fn === null ? null : (drawn.find((f) => f.id === spot?.fn) ?? drawn.find((f) => fresh.some((r) => r.nodeId === f.id)) ?? drawn[0] ?? null);
   const groups = useMemo(() => {
     const files = review?.files ?? [];
     return [
@@ -90,11 +105,15 @@ export function ReviewScreen({ index, info, base, review, busy, error, path, onP
           <Message>Nothing changed since “{review.base.subject}”. Choose an earlier commit or a branch to compare with.</Message>
         ) : file ? (
           <>
-            <FileHeader index={index} file={file} review={review} impacts={impacts} viewed={viewed.has(file)} onViewed={(on) => setViewed(file, on)} onImpact={onImpact} onMove={move} last={file === ordered.at(-1)} />
-            <DiffView key={file.path} file={file} risks={review.risks.filter((r) => r.change === 'new' && r.filePath === file.path)} />
+            <FileHeader index={index} file={file} review={review} impacts={impacts} viewed={viewed.has(file)} onViewed={(on) => setViewed(file, on)} drawn={drawn} fn={fn} onFn={(id) => onSpot({ path: file.path, fn: id })} onImpact={onImpact} onMove={move} last={file === ordered.at(-1)} />
+            {fn ? (
+              <StepReview index={index} file={file} fn={fn} risks={fresh} onImpact={onImpact} onInside={(id) => (drawn.some((f) => f.id === id && f !== fn) ? onSpot({ path: file.path, fn: id }) : onInside(id))} />
+            ) : (
+              <DiffView key={file.path} file={file} risks={fresh} />
+            )}
           </>
         ) : (
-          <Summary index={index} review={review} impacts={impacts} onFile={setPath} onImpact={onImpact} onEndpoint={onEndpoint} />
+          <Summary index={index} review={review} impacts={impacts} onFile={(at, id) => onSpot({ path: at, fn: id })} onImpact={onImpact} onEndpoint={onEndpoint} />
         )}
       </div>
     </section>
@@ -154,10 +173,14 @@ const Counts = ({ file }: { file: ChangedFile }) => (
   </span>
 );
 
-function FileHeader({ index, file, review, impacts, viewed, onViewed, onImpact, onMove, last }: { index: GraphIndex; file: ChangedFile; review: Review; impacts: Map<string, Impact>; viewed: boolean; onViewed: (on: boolean) => void; onImpact: (id: string) => void; onMove: (by: number) => void; last: boolean }) {
+const functionsIn = (file: ChangedFile, review: Review) =>
+  review.functions.filter((f) => f.filePath === file.path || (f.change === 'removed' && f.filePath === file.oldPath)).sort((a, b) => a.startLine - b.startLine);
+
+function FileHeader({ index, file, review, impacts, viewed, onViewed, drawn, fn, onFn, onImpact, onMove, last }: { index: GraphIndex; file: ChangedFile; review: Review; impacts: Map<string, Impact>; viewed: boolean; onViewed: (on: boolean) => void; drawn: ChangedFunction[]; fn: ChangedFunction | null; onFn: (id: string | null) => void; onImpact: (id: string) => void; onMove: (by: number) => void; last: boolean }) {
   const openInEditor = useEditor();
   const firstLine = file.hunks[0]?.lines.find((l) => l.kind === 'add')?.new ?? file.hunks[0]?.lines.find((l) => l.new)?.new ?? 1;
-  const functions = review.functions.filter((f) => f.filePath === file.path || (f.change === 'removed' && f.filePath === file.oldPath));
+  const functions = functionsIn(file, review);
+  const outside = file.topLevel && file.status !== 'added';
   return (
     <header className="shrink-0 border-b border-line bg-panel px-4 py-2.5">
       <div className="flex items-center gap-2">
@@ -179,16 +202,23 @@ function FileHeader({ index, file, review, impacts, viewed, onViewed, onImpact, 
           <ChevronRight size={14} />
         </button>
       </div>
-      {(functions.length > 0 || (file.topLevel && file.status !== 'added')) && (
+      {(functions.length > 0 || outside) && (
         <ul className="mt-2 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto" aria-label="Functions changed in this file">
           {functions.map((f) => (
             <li key={`${f.change}${f.id}`} className="max-w-full min-w-0">
-              <FunctionChip index={index} fn={f} impact={impacts.get(f.id)} onImpact={onImpact} />
+              <FunctionChip index={index} fn={f} impact={impacts.get(f.id)} active={f === fn} onOpen={drawn.includes(f) ? () => onFn(f.id) : impacts.has(f.id) ? () => onImpact(f.id) : undefined} />
             </li>
           ))}
-          {file.topLevel && file.status !== 'added' && (
+          {drawn.length > 0 && (
+            <li>
+              <button type="button" aria-pressed={!fn} onClick={() => onFn(null)} title={outside ? 'Imports, constants, route setup or tests changed too. Their effect is not traced.' : 'All the changes in this file as text'} className={`rounded-md border px-1.5 py-0.5 text-[12px] ${fn ? 'border-line bg-ink hover:border-accent' : 'border-accent bg-accent/15 text-white'}`}>
+                Whole file{outside && <span className="text-faint"> · also changed outside these functions</span>}
+              </button>
+            </li>
+          )}
+          {!drawn.length && outside && (
             <li className="px-1 py-0.5 text-[12px] text-soft" title="Imports, constants, route setup or tests. Their effect is not traced.">
-              Also changed outside any mapped function
+              {functions.length ? 'Also changed' : 'Changed'} outside any mapped function
             </li>
           )}
         </ul>
@@ -197,7 +227,7 @@ function FileHeader({ index, file, review, impacts, viewed, onViewed, onImpact, 
   );
 }
 
-function FunctionChip({ index, fn, impact, onImpact }: { index: GraphIndex; fn: ChangedFunction; impact?: Impact; onImpact: (id: string) => void }) {
+function FunctionChip({ index, fn, impact, active, onOpen }: { index: GraphIndex; fn: ChangedFunction; impact?: Impact; active: boolean; onOpen?: () => void }) {
   const inside = (
     <>
       <ChangeTag change={fn.change} />
@@ -205,16 +235,16 @@ function FunctionChip({ index, fn, impact, onImpact }: { index: GraphIndex; fn: 
       {impact && <span className="shrink-0 text-faint">{reachOf(index, impact.pages.length, impact.endpoints.length)}</span>}
     </>
   );
-  const look = 'flex max-w-full items-center gap-1.5 rounded-md border border-line bg-ink px-1.5 py-0.5 text-[12px]';
+  const look = `flex max-w-full items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[12px] ${active ? 'border-accent bg-accent/15 text-white' : 'border-line bg-ink'}`;
   // A removed function is not on the map any more.
-  return impact ? (
-    <button type="button" onClick={() => onImpact(fn.id)} title={`See what depends on ${fn.label}`} className={`${look} hover:border-accent`}>{inside}</button>
+  return onOpen ? (
+    <button type="button" aria-pressed={active} onClick={onOpen} title={fn.steps ? `See the steps of ${fn.label} beside its code` : `See what depends on ${fn.label}`} className={`${look} hover:border-accent`}>{inside}</button>
   ) : (
     <span className={look}>{inside}</span>
   );
 }
 
-function Summary({ index, review, impacts, onFile, onImpact, onEndpoint }: { index: GraphIndex; review: Review; impacts: Map<string, Impact>; onFile: (path: string) => void; onImpact: (id: string) => void; onEndpoint: (node: GraphNode) => void }) {
+function Summary({ index, review, impacts, onFile, onImpact, onEndpoint }: { index: GraphIndex; review: Review; impacts: Map<string, Impact>; onFile: (path: string, fn?: string | null) => void; onImpact: (id: string) => void; onEndpoint: (node: GraphNode) => void }) {
   const { files, functions, endpoints, risks } = review;
   const lines = files.filter((f) => !isGenerated(f.path)).reduce((n, f) => ({ add: n.add + f.additions, del: n.del + f.deletions }), { add: 0, del: 0 });
   const fresh = risks.filter((r) => r.change === 'new');
@@ -253,7 +283,7 @@ function Summary({ index, review, impacts, onFile, onImpact, onEndpoint }: { ind
         {fresh.length > 0 && (
           <Part title="New warnings" count={fresh.length}>
             {fresh.map((r, i) => (
-              <Line key={i} onClick={() => onFile(r.filePath)}>
+              <Line key={i} onClick={() => onFile(r.filePath, r.nodeId)}>
                 <TriangleAlert size={13} className="shrink-0 text-risk" aria-hidden />
                 <span className="shrink-0 font-mono">{r.label}</span>
                 <span className="min-w-0 truncate text-soft" title={r.risk.message}>{r.risk.message}</span>
@@ -300,7 +330,7 @@ function Summary({ index, review, impacts, onFile, onImpact, onEndpoint }: { ind
         <Part title="Functions, widest reach first" count={functions.length}>
           {!functions.length && <p className="px-2 text-soft">No function changed.</p>}
           {ranked.map((f) => (
-            <Line key={`${f.change}${f.id}`} onClick={impacts.has(f.id) ? () => onImpact(f.id) : undefined}>
+            <Line key={`${f.change}${f.id}`} onClick={f.steps ? () => onFile(f.filePath, f.id) : impacts.has(f.id) ? () => onImpact(f.id) : undefined}>
               <ChangeTag change={f.change} />
               <span className="min-w-0 truncate font-mono">{f.label}</span>
               <span className="ml-auto shrink-0 text-[12px] text-faint">{f.change === 'removed' ? f.filePath : reachOf(index, impacts.get(f.id)?.pages.length ?? 0, impacts.get(f.id)?.endpoints.length ?? 0)}</span>
@@ -311,7 +341,7 @@ function Summary({ index, review, impacts, onFile, onImpact, onEndpoint }: { ind
           <Part title="Changed outside any mapped function" count={outside.length}>
             <p className="px-2 pb-1 text-[12px] text-soft">Imports, constants, route setup or tests. Their effect is not traced, so read these yourself.</p>
             {outside.map((f) => (
-              <Line key={f.path} onClick={() => onFile(f.path)}>
+              <Line key={f.path} onClick={() => onFile(f.path, null)}>
                 <span className="min-w-0 truncate font-mono">{f.path}</span>
               </Line>
             ))}

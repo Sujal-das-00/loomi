@@ -1,4 +1,4 @@
-import type { FlowGraph, FlowKind, GraphEdge, GraphNode } from '@loomi/analyzer/schema';
+import type { FlowGraph, FlowKind, GraphEdge, GraphNode, StepChange, StepChanges } from '@loomi/analyzer/schema';
 import { bodyBehind, type GraphIndex, type Scope } from './graph-index';
 
 /** What a card looks like. Colors for each live in `KINDS`. */
@@ -34,7 +34,9 @@ export interface Card {
   method?: string;
   awaits?: boolean;
   /** Set while reviewing changes. */
-  change?: 'added' | 'changed';
+  change?: StepChange;
+  /** Marked by its edge alone, for when every card would carry the same tag. */
+  untagged?: boolean;
   /** Name of the function that a double-click goes into. */
   opens?: string;
   width: number;
@@ -166,7 +168,9 @@ const FLOW_KIND: Record<FlowKind, Kind> = {
   throw: 'error',
 };
 
-export function flowScene(index: GraphIndex, flow: FlowGraph): Scene {
+/** `steps`: how the function differs from an older version, while reviewing. */
+export function flowScene(index: GraphIndex, flow: FlowGraph, steps?: StepChanges): Scene {
+  const allNew = !!steps && flow.nodes.every((n) => n.kind === 'entry' || steps.now[n.id] === 'added');
   const cards = flow.nodes.map((n): Card => {
     const lines = n.startLine === n.endLine ? `line ${n.startLine}` : `lines ${n.startLine}–${n.endLine}`;
     const touch = n.touches === 'db' ? ' · database' : n.touches ? ' · request' : '';
@@ -180,8 +184,10 @@ export function flowScene(index: GraphIndex, flow: FlowGraph): Scene {
       subtitle,
       awaits: n.awaits,
       opens,
+      change: steps?.now[n.id],
+      untagged: allNew,
       risks: n.risks.length,
-      width: widthOf(n.label, subtitle) + (opens ? 20 : 0),
+      width: widthOf(n.label, subtitle) + (opens ? 20 : 0) + (steps?.now[n.id] && !allNew ? 62 : 0),
       height: CARD_HEIGHT,
     };
   });

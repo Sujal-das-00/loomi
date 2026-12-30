@@ -34,9 +34,19 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
   const edges: FlowEdge[] = [];
   const scopes: LoopScope[] = [];
   const ids = new Set<string>();
+  let inside: FlowNode['inside'];
   const fn = unit.fn!;
   const sf = fn.getSourceFile();
   const line = (pos: number) => sf.getLineAndCharacterOfPosition(pos).line + 1;
+
+  /** Draws steps as part of a loop, branch or `try`. */
+  const within = <T>(id: string, side: string, draw: () => T): T => {
+    const outer = inside;
+    inside = { id, side };
+    const result = draw();
+    inside = outer;
+    return result;
+  };
 
   const link = (exits: Exit[], target: string) => {
     for (const e of exits) {
@@ -50,9 +60,9 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
     label: string,
     node: ts.Node,
     preds: Exit[],
-    extra: Partial<FlowNode> & { end?: ts.Node } = {},
+    extra: Partial<FlowNode> & { end?: ts.Node; own?: string } = {},
   ): string => {
-    const { end, ...rest } = extra;
+    const { end, own, ...rest } = extra;
     let id = rest.id ?? `${unit.id}~${kind}@${line(node.getStart())}`;
     for (let i = 2; ids.has(id); i++) id = `${rest.id ?? `${unit.id}~${kind}@${line(node.getStart())}`}.${i}`;
     ids.add(id);
@@ -66,6 +76,8 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
       startLine,
       endLine,
       awaits: false,
+      text: own ?? tokensOf([node], callbacksIn(node)),
+      inside,
       // Containers do not repeat the warnings of the steps inside them.
       risks: LEAVES.has(kind) ? ctx.risks.filter((r) => r.startLine >= startLine && r.endLine <= endLine) : [],
       ...rest,
@@ -111,11 +123,17 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
     return found;
   };
 
+  /** The bodies that are drawn as steps of their own. */
+  const callbacksIn = (node: ts.Node) => new Set<ts.Node>(iterations(node).map((call) => iterationCallback(call)!));
+
   const loopNode = (node: ts.Node, preds: Exit[]) => {
     const info = ctx.loops.get(node);
+    const callback = iterationCallback(node);
+    const body = callback ? (callback as ts.ArrowFunction).body : (node as ts.IterationStatement).statement;
     const source = ts.isForOfStatement(node) || ts.isForInStatement(node) ? node.expression : undefined;
     return add('loop', loopHeader(node), node, preds, {
       id: info?.id,
+      own: tokensOf([node], new Set([body])),
       callsId: source && facts(source).call?.id,
       risks: (info && ctx.loopRisks.get(info)) ?? [],
     });
@@ -133,7 +151,7 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
       if (!plain.length) return;
       const [first] = plain;
       const more = plain.length > 1 ? `  +${plain.length - 1} more` : '';
-      const id = add('step', clip(statementLabel(first!), 64 - more.length) + more, first!, preds, { end: plain.at(-1) });
+      const id = add('step', clip(statementLabel(first!), 64 - more.length) + more, first!, preds, { end: plain.at(-1), own: tokensOf(plain) });
       preds = [{ from: id, label: '' }];
       plain = [];
     };
@@ -164,40 +182,40 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
 
     if (ts.isIfStatement(s)) {
       const test = working(s.expression, preds);
-      const id = add('branch', `if (${flat(s.expression.getText())})`, s, test, { awaits: facts(s.expression).awaits, callsId: facts(s.expression).call?.id });
-      const yes = block(s.thenStatement, [{ from: id, label: 'yes' }]);
+      const id = add('branch', `if (${flat(s.expression.getText())})`, s, test, { own: `if ${tokensOf([s.expression], callbacksIn(s.expression))}`, awaits: facts(s.expression).awaits, callsId: facts(s.expression).call?.id });
+      const yes = within(id, 'yes', () => block(s.thenStatement, [{ from: id, label: 'yes' }]));
       const no: Exit[] = [{ from: id, label: 'no' }];
-      return [...yes, ...(s.elseStatement ? block(s.elseStatement, no) : no)];
+      return [...yes, ...(s.elseStatement ? within(id, 'no', () => block(s.elseStatement, no)) : no)];
     }
 
     if (ts.isForOfStatement(s) || ts.isForInStatement(s) || ts.isForStatement(s) || ts.isWhileStatement(s) || ts.isDoStatement(s)) {
       const id = loopNode(s, preds);
       const scope: LoopScope = { id, breaks: [], isSwitch: false };
       scopes.push(scope);
-      const exits = block(s.statement, [{ from: id, label: ts.isWhileStatement(s) || ts.isDoStatement(s) ? 'while true' : 'each' }]);
+      const exits = within(id, 'each', () => block(s.statement, [{ from: id, label: ts.isWhileStatement(s) || ts.isDoStatement(s) ? 'while true' : 'each' }]));
       scopes.pop();
       link(exits.map((e) => ({ ...e, label: e.label || 'next', back: true })), id);
       return [{ from: id, label: 'done' }, ...scope.breaks];
     }
 
     if (ts.isTryStatement(s)) {
-      const id = add('try', 'try', s.tryBlock, preds);
-      let exits = block(s.tryBlock, [{ from: id, label: '' }]);
+      const id = add('try', 'try', s.tryBlock, preds, { own: 'try' });
+      let exits = within(id, 'try', () => block(s.tryBlock, [{ from: id, label: '' }]));
       if (s.catchClause) {
         const name = s.catchClause.variableDeclaration?.name.getText();
-        const caught = add('catch', name ? `catch (${name})` : 'catch', s.catchClause, [{ from: id, label: 'on error' }]);
-        exits = [...exits, ...block(s.catchClause.block, [{ from: caught, label: '' }])];
+        const caught = add('catch', name ? `catch (${name})` : 'catch', s.catchClause, [{ from: id, label: 'on error' }], { own: `catch ${name ?? ''}` });
+        exits = [...exits, ...within(caught, '', () => block(s.catchClause!.block, [{ from: caught, label: '' }]))];
       }
       if (s.finallyBlock) {
-        const final = add('finally', 'finally', s.finallyBlock, exits.length ? exits : [{ from: id, label: 'always' }]);
-        const after = block(s.finallyBlock, [{ from: final, label: '' }]);
+        const final = add('finally', 'finally', s.finallyBlock, exits.length ? exits : [{ from: id, label: 'always' }], { own: 'finally' });
+        const after = within(final, '', () => block(s.finallyBlock, [{ from: final, label: '' }]));
         return exits.length ? after : [];
       }
       return exits;
     }
 
     if (ts.isSwitchStatement(s)) {
-      const id = add('branch', `switch (${flat(s.expression.getText())})`, s, preds, { callsId: facts(s.expression).call?.id });
+      const id = add('branch', `switch (${flat(s.expression.getText())})`, s, preds, { own: tokensOf([s], new Set(s.caseBlock.clauses.flatMap((c) => stepsOf(c.statements)))), callsId: facts(s.expression).call?.id });
       const scope: LoopScope = { id, breaks: [], isSwitch: true };
       scopes.push(scope);
       let falling: Exit[] = [];
@@ -206,7 +224,7 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
         const isDefault = ts.isDefaultClause(clause);
         hasDefault ||= isDefault;
         const label = isDefault ? 'default' : clip(flat(clause.expression.getText()), 24);
-        falling = sequence(clause.statements, [...falling, { from: id, label }]);
+        falling = within(id, label, () => sequence(clause.statements, [...falling, { from: id, label }]));
       }
       scopes.pop();
       return [...falling, ...scope.breaks, ...(hasDefault ? [] : [{ from: id, label: 'no match' }])];
@@ -257,17 +275,17 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
       const id = loopNode(call, preds);
       scopes.push({ id, breaks: [], isSwitch: false });
       const enter: Exit[] = [{ from: id, label: 'each' }];
-      let exits: Exit[];
-      if (ts.isBlock(callback.body)) exits = sequence(callback.body.statements, enter);
-      else {
-        const f = facts(callback.body);
-        const step = add(f.effect || f.call ? 'call' : 'step', flat(callback.body.getText()), callback.body, enter, {
+      const { body } = callback;
+      const exits = within(id, 'each', (): Exit[] => {
+        if (ts.isBlock(body)) return sequence(body.statements, enter);
+        const f = facts(body);
+        const step = add(f.effect || f.call ? 'call' : 'step', flat(body.getText()), body, enter, {
           awaits: f.awaits,
           touches: f.effect?.kind,
           callsId: f.call?.id,
         });
-        exits = [{ from: step, label: '' }];
-      }
+        return [{ from: step, label: '' }];
+      });
       scopes.pop();
       link(exits.map((e) => ({ ...e, label: e.label || 'next', back: true })), id);
       preds = [{ from: id, label: 'done' }];
@@ -278,6 +296,7 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
   const entry = add('entry', `${unit.simpleName}(${fn.parameters.map((p) => p.name.getText()).join(', ')})`, unit.range, [], {
     risks: [],
     detail: '',
+    own: tokensOf([fn], new Set(fn.body ? [fn.body] : [])),
   });
   const start: Exit[] = [{ from: entry, label: '' }];
   if (fn.body && ts.isBlock(fn.body)) sequence(fn.body.statements, start);
@@ -287,6 +306,28 @@ export function buildFlow(unit: Unit, ctx: FlowContext): FlowGraph {
     add('return', `return ${describeValue(body)}`, body, working(body, start), { awaits: f.awaits, touches: f.effect?.kind, callsId: f.call?.id });
   }
   return { functionId: unit.id, nodes, edges };
+}
+
+/** What a `case` does, apart from the `break` that ends it: with or without one, the `switch` works differently. */
+const stepsOf = (statements: readonly ts.Statement[]): ts.Statement[] =>
+  statements.flatMap((s) => (ts.isBlock(s) ? stepsOf(s.statements) : ts.isBreakStatement(s) ? [] : [s]));
+
+/** Code as it reads to the compiler, so comments, line breaks, quotes and trailing commas make no difference. */
+function tokensOf(nodes: readonly ts.Node[], skip?: ReadonlySet<ts.Node>): string {
+  const out: string[] = [];
+  const visit = (n: ts.Node) => {
+    if (skip?.has(n)) return void (out.at(-1) !== '…' && out.push('…'));
+    if (n.kind >= ts.SyntaxKind.FirstJSDocNode && n.kind <= ts.SyntaxKind.LastJSDocNode) return;
+    if (ts.isStringLiteral(n)) return void out.push(JSON.stringify(n.text));
+    const children = n.getChildren();
+    if (children.length) return children.forEach(visit);
+    const text = ts.isJsxText(n) ? flat(n.text) : n.getText();
+    if (!text || text === ';') return;
+    if (/^[)\]}]$/.test(text) && out.at(-1) === ',') out.pop();
+    out.push(text);
+  };
+  nodes.forEach(visit);
+  return out.join(' ');
 }
 
 function statementLabel(s: ts.Statement): string {

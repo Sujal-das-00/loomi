@@ -1,6 +1,7 @@
 const STYLES = {
   added: ['new', 'bg-add/20 text-add'],
   changed: ['changed', 'bg-sky-400/20 text-sky-300'],
+  moved: ['moved', 'bg-violet-400/20 text-violet-300'],
   removed: ['removed', 'bg-del/20 text-del'],
   rewired: ['rewired', 'bg-risk/20 text-risk'],
 } as const;

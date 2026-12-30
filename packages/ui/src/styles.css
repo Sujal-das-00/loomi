@@ -81,6 +81,26 @@ button:disabled {
     0 0 0 1px var(--color-risk),
     0 0 26px color-mix(in srgb, var(--color-risk) 55%, transparent);
 }
+/* While reviewing: what is new or different stands out from what was there. */
+.card[data-change] {
+  --edge: #38bdf8;
+  border-color: var(--edge);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--edge) 32%, transparent);
+}
+.card[data-change='added'] {
+  --edge: var(--color-add);
+}
+.card[data-change='moved'] {
+  --edge: #a78bfa;
+}
+.card[data-change][data-risk='true'] {
+  --edge: var(--color-risk);
+}
+.card[data-change][data-selected='true'] {
+  box-shadow:
+    0 0 0 2px var(--edge),
+    0 0 26px color-mix(in srgb, var(--edge) 55%, transparent);
+}
 /* A second edge gives standing cards some thickness. */
 .card[data-iso='true'] {
   filter: drop-shadow(-3px 2px 0 color-mix(in srgb, var(--kind) 42%, #0b1422));

@@ -31,12 +31,12 @@ npx heyloomi "/path/to/your/project"
 ```
 
 <p align="center">
-  <img alt="Demo: review what an AI assistant changed, see it on the map, open the new function and find a loop that queries the database for every item" src="https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/demo.webp">
+  <img alt="Loomi launch film: is engineering over? No. A wall of changed code turns into a map, the step the AI added lights up beside its code, and Loomi points to a database call hiding in a loop. Review the new way: npx heyloomi" src="https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/demo.webp">
 </p>
 
 **Made for two moments:**
 
-- **Your AI assistant just changed a lot of code.** Loomi shows the new and changed functions on a map, what they connect to, and any likely problems it finds in them, so you can review by understanding instead of scrolling.
+- **Your AI assistant just changed a lot of code.** Loomi shows each changed function as steps, with the new ones marked and the code beside them. You also see what it connects to and any likely problems, so you can review by understanding instead of scrolling.
 - **You just joined a big codebase.** Pick one page or endpoint and follow it step by step, reading the code for each step as you go.
 
 ## The problem
@@ -59,8 +59,8 @@ When an AI agent changes 8 files and writes 400 lines in seconds, developers fac
 Instead of squinting at a large diff, run `npx heyloomi` and open **Review changes**:
 
 1. **See what changed:** new warnings such as N+1 loops or dead code, the pages and endpoints affected, and every new or changed function.
-2. **See where it fits:** open an endpoint, and its map tags the functions that are **new** or **changed**.
-3. **See how it works:** double-click a function to walk through its steps, with the matching lines highlighted beside it.
+2. **See how it works:** open a function. Its steps are on the left with the **new** and **changed** ones marked, and its code is on the right.
+3. **See where it fits:** open an endpoint, and its map tags the functions that are new or changed.
 
 For a pull request, check out its branch first.
 
@@ -127,9 +127,18 @@ It lists:
 - warnings that are new or gone
 - every function that is new, changed or removed
 
+Click a function to review it. Its steps are on the left and its code is on the right:
+
+![A new function during a review: its steps on the left with a warning on the database call in a loop, and its code on the right with the same lines marked](https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/steps.webp)
+
+- Steps are marked **new**, **changed** or **moved**. Moved also means a step that went in or out of a loop or branch, such as into an `else`. Steps that were removed are counted above the drawing, and their lines stay visible in the code.
+- Click a step to see its lines, or a line to see its step. The arrows above the drawing take you through the steps to check.
+- Steps are compared by what the code says, so new formatting or comments do not mark a step. Code that was only wrapped in a `try` is not marked either, just the `try`.
+- **Whole file** shows every change in the file as text. Files without mapped functions, such as styles and settings, open that way.
+
 Click a page or endpoint in the list to open its map. The functions that changed are tagged there, so you can see how the new code fits in with the old.
 
-Open a file to read its changes and tick **Viewed** when you are done. The tick clears if the file changes again.
+Tick **Viewed** when you are done with a file. The tick clears if the file changes again.
 
 Loomi only reads your repository. It never checks out, stashes or commits. To review someone else's branch, check it out first. Changes to constants, types and settings are listed, but their effect is not traced.
 

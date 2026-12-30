@@ -1,6 +1,6 @@
 {
   "name": "heyloomi",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Review AI-written code visually and understand any JavaScript or TypeScript codebase faster: a map of your pages, endpoints and functions with the code beside it. Runs on your machine.",
   "license": "MIT",
   "author": "Sujal Das (https://github.com/sujal-das-00)",

@@ -1,19 +1,20 @@
 import type { CodeGraph, FlowGraph, GitInfo, GraphNode, Review } from '@loomi/analyzer/schema';
 import { ChevronRight, EyeOff, Info, X } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from './components/Canvas';
 import type { Range } from './components/CodePreview';
 import { Explorer } from './components/Explorer';
 import { Inspector } from './components/Inspector';
 import { OpenFolder, rememberFolder } from './components/OpenFolder';
-import { ReviewScreen } from './components/ReviewScreen';
+import { ReviewScreen, type ReviewSpot } from './components/ReviewScreen';
 import { Splitter } from './components/Splitter';
 import { TopBar, type ExportKind } from './components/TopBar';
 import { api } from './lib/api';
 import { EditorContext, type OpenInEditor } from './lib/editor';
 import { download, toMermaid, toSvg } from './lib/export';
 import { bodyBehind, buildIndex, defaultEntry, defaultFunction, endpointScope, functionScope, hasBody, impactScope, isCode, isEntry, type GraphIndex } from './lib/graph-index';
-import { place, type Room } from './lib/layout';
+import { place } from './lib/layout';
+import { useRoom } from './lib/room';
 import { flowScene, graphScene, type Scene } from './lib/scene';
 import { useNarrow, useSaved } from './lib/layout-prefs';
 import { extend, useView, type Level, type View } from './lib/view';
@@ -42,26 +43,6 @@ type MapView = View & { level: Level };
 
 const sideSize = () => Math.round(Math.max(340, Math.min(720, window.innerWidth * 0.38)));
 const drawerSize = () => Math.round(window.innerHeight * 0.55);
-
-/** Canvas space available for a drawing, in coarse steps so small resizes do not re-layout. */
-function useRoom(): [RefObject<HTMLElement | null>, Room] {
-  const ref = useRef<HTMLElement>(null);
-  const [room, setRoom] = useState<Room>({ width: 600, height: 600 });
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const step = (v: number) => Math.max(200, Math.round(v / 80) * 80);
-    const measure = () => {
-      const next = { width: step(el.clientWidth), height: step(el.clientHeight) };
-      setRoom((old) => (old.width === next.width && old.height === next.height ? old : next));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-  return [ref, room];
-}
 
 /** The view to open first, or when the URL points at something that no longer exists. */
 function startView(index: GraphIndex): MapView | null {
@@ -132,7 +113,7 @@ function Studio({ index, onGraph }: { index: GraphIndex; onGraph: (graph: CodeGr
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [comparing, setComparing] = useState(false);
   /** The file being read, kept so that coming back from the map returns to it. */
-  const [reviewFile, setReviewFile] = useState<string | null>(null);
+  const [reviewFile, setReviewFile] = useState<ReviewSpot | null>(null);
   const run = useRef(0);
   const compare = useCallback(
     async (asked: string) => {
@@ -181,10 +162,10 @@ function Studio({ index, onGraph }: { index: GraphIndex; onGraph: (graph: CodeGr
   const activeFlow = level === 'flow' && flow?.functionId === viewId ? flow : null;
   const scene = useMemo<Scene | null>(() => {
     if (!viewId) return null;
-    if (level === 'flow') return activeFlow && flowScene(index, activeFlow);
+    if (level === 'flow') return activeFlow && flowScene(index, activeFlow, compared?.review.functions.find((f) => f.id === viewId)?.steps);
     const scope = (level === 'endpoint' ? endpointScope : level === 'impact' ? impactScope : functionScope)(index, viewId, showAll);
     return graphScene(index, scope, viewId, level, changes);
-  }, [index, level, viewId, showAll, activeFlow, changes]);
+  }, [index, level, viewId, showAll, activeFlow, changes, compared]);
   const narrow = useNarrow();
   const [side, setSide] = useSaved('side', sideSize);
   const [drawer, setDrawer] = useSaved('drawer', drawerSize);
@@ -416,8 +397,9 @@ function Studio({ index, onGraph }: { index: GraphIndex; onGraph: (graph: CodeGr
           review={compared?.review ?? null}
           busy={comparing}
           error={reviewError}
-          path={reviewFile}
-          onPath={setReviewFile}
+          spot={reviewFile}
+          onSpot={setReviewFile}
+          onInside={inspect}
           onBase={(ref) => {
             setReviewFile(null);
             go({ level: 'review', id: ref });

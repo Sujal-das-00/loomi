@@ -162,6 +162,10 @@ export interface FlowNode {
   touches?: 'db' | 'external_api';
   /** Id of the project function this step calls, so a viewer can step into it. */
   callsId?: string;
+  /** Its own code as bare tokens: no comments, layout or steps inside it. Equal in two versions means unchanged. */
+  text: string;
+  /** The loop, branch or `try` it sits in, and which side of it, such as `yes` or `each`. */
+  inside?: { id: string; side: string };
   risks: Risk[];
 }
 
@@ -225,6 +229,18 @@ export interface ChangedFunction {
   filePath: string;
   startLine: number;
   change: 'added' | 'changed' | 'removed';
+  /** How its steps differ from the older version. Missing when it has no steps or is gone. */
+  steps?: StepChanges;
+}
+
+/** `moved`: the same step in another place, such as out of a loop or into an `else`. */
+export type StepChange = 'added' | 'changed' | 'moved';
+
+export interface StepChanges {
+  /** By the id of the step in today's `FlowGraph`. Steps that stayed the same are left out. */
+  now: Record<string, StepChange>;
+  /** Steps that are gone, with the line they were on. */
+  removed: { label: string; line: number }[];
 }
 
 /** An endpoint or a page. */

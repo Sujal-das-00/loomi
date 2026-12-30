@@ -11,7 +11,7 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import { Box, CornerDownRight, Maximize, Minus, MoveRight, Plus, Square, TriangleAlert } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
 import { frame, ISO_MATRIX, type Placed, type PlacedCard, type PlacedWire } from '../lib/layout';
 import { KINDS, RISK_COLOR, type Kind } from '../lib/scene';
 import { ChangeTag } from './ChangeTag';
@@ -38,11 +38,12 @@ const CardView = memo(({ data }: NodeProps<CardNode>) => {
         type="button"
         data-selected={selected}
         data-risk={card.risks > 0}
+        data-change={card.change}
         data-iso={iso}
         className={`card flex items-center gap-2.5 rounded-lg px-3 text-left ${dim ? 'opacity-45' : ''}`}
         style={style}
         title={card.opens ? `${card.title}\nDouble-click to open ${card.opens}` : card.title}
-        aria-label={`${KINDS[card.kind].name}: ${card.method ?? ''} ${card.title}${card.risks ? `, ${card.risks} warning(s)` : ''}`}
+        aria-label={`${KINDS[card.kind].name}: ${card.method ?? ''} ${card.title}${card.change ? `, ${card.change === 'added' ? 'new' : card.change}` : ''}${card.risks ? `, ${card.risks} warning(s)` : ''}`}
       >
         <KindIcon kind={card.kind} size={17} />
         <span className="min-w-0 flex-1">
@@ -55,7 +56,7 @@ const CardView = memo(({ data }: NodeProps<CardNode>) => {
             {card.awaits && <span className="text-accent"> · await</span>}
           </span>
         </span>
-        {card.change && <ChangeTag change={card.change} />}
+        {card.change && !card.untagged && <ChangeTag change={card.change} />}
         {card.risks > 0 && <TriangleAlert size={15} color={RISK_COLOR} className="shrink-0" aria-hidden />}
         {stepInto && <CornerDownRight size={14} className="shrink-0 text-faint" aria-hidden />}
       </button>
@@ -101,13 +102,14 @@ const edgeTypes = { wire: WireView };
 /** The canvas floor. React Flow's own background cannot be skewed. */
 function Grid({ iso }: { iso: boolean }) {
   const { x, y, zoom } = useViewport();
+  const id = useId();
   const flat = iso ? `matrix(0.866 0.5 -0.866 0.5 0 0)` : '';
   return (
     <svg className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
-      <pattern id="floor" width={48} height={48} patternUnits="userSpaceOnUse" patternTransform={`translate(${x} ${y}) scale(${zoom}) ${flat}`}>
+      <pattern id={id} width={48} height={48} patternUnits="userSpaceOnUse" patternTransform={`translate(${x} ${y}) scale(${zoom}) ${flat}`}>
         <path d="M48 0H0V48" fill="none" stroke={iso ? '#2b4160' : '#1f3049'} strokeWidth={iso ? 1.2 : 0.8} />
       </pattern>
-      <rect width="100%" height="100%" fill="url(#floor)" />
+      <rect width="100%" height="100%" fill={`url(#${id})`} />
     </svg>
   );
 }
@@ -121,10 +123,12 @@ interface Props {
   onMoving: (moving: boolean) => void;
   onSelect: (id: string) => void;
   onOpen: (id: string) => void;
+  /** A card to bring into view when it is not. */
+  reveal?: string | null;
   children?: ReactNode;
 }
 
-export function Canvas({ placed, selected, iso, moving, onIso, onMoving, onSelect, onOpen, children }: Props) {
+export function Canvas({ placed, selected, iso, moving, onIso, onMoving, onSelect, onOpen, reveal, children }: Props) {
   const flow = useReactFlow();
   const box = useRef<HTMLDivElement>(null);
   const { zoom } = useViewport();
@@ -145,6 +149,16 @@ export function Canvas({ placed, selected, iso, moving, onIso, onMoving, onSelec
     return () => cancelAnimationFrame(id);
     // Only a different drawing or canvas size should move the camera, not a selection.
   }, [key, size, room]);
+  useEffect(() => {
+    const el = box.current;
+    const card = reveal && placed?.cards.find((c) => c.id === reveal);
+    if (!el || !card) return;
+    const v = flow.getViewport();
+    const left = card.x * v.zoom + v.x;
+    const top = card.y * v.zoom + v.y;
+    if (left >= 0 && top >= 0 && left + card.boxWidth * v.zoom <= el.clientWidth && top + card.boxHeight * v.zoom <= el.clientHeight - 60) return;
+    void flow.setCenter(card.x + card.boxWidth / 2, card.y + card.boxHeight / 2, { zoom: v.zoom, duration: 250 });
+  }, [reveal]);
 
   const nodes = useMemo<CardNode[]>(() => {
     if (!placed) return [];
@@ -203,7 +217,7 @@ export function Canvas({ placed, selected, iso, moving, onIso, onMoving, onSelec
       {children}
       {placed && (
         <>
-          <ul className="max-[900px]:hidden pointer-events-none absolute bottom-3 left-3 flex max-w-[55%] flex-wrap gap-x-3 gap-y-1 rounded-md bg-ink/80 px-2 py-1 text-[11px] text-soft" aria-label="Legend">
+          <ul className="max-[900px]:hidden pointer-events-none absolute bottom-3 left-3 flex max-w-[min(55%,calc(100%-290px))] flex-wrap gap-x-3 gap-y-1 rounded-md bg-ink/80 px-2 py-1 text-[11px] text-soft" aria-label="Legend">
             {kinds.map((k: Kind) => (
               <li key={k} className="flex items-center gap-1.5">
                 <KindIcon kind={k} size={12} />
