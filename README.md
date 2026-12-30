@@ -5,9 +5,9 @@
 <h1 align="center">Loomi</h1>
 
 <p align="center">
-  <b>See what your code does before you change it.</b><br>
-  Loomi turns a JavaScript or TypeScript project into a map you can click through,<br>
-  from the page, to the request, to the function, to the database.
+  <b>Review AI-written code visually, and understand any codebase faster.</b><br>
+  Loomi draws your JavaScript or TypeScript project as a map, with the code beside it.<br>
+  See what the AI changed, where it fits and how it works, without untangling a wall of text.
 </p>
 
 <p align="center">
@@ -31,10 +31,13 @@ npx heyloomi "/path/to/your/project"
 ```
 
 <p align="center">
-  <img alt="Loomi showing that a change to the priceOf function reaches the order endpoint and the cart page" src="https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/impact.webp">
+  <img alt="Demo: review what an AI assistant changed, see it on the map, open the new function and find a loop that queries the database for every item" src="https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/demo.webp">
 </p>
 
-<p align="center"><i>One small pricing function, and everything that depends on it: an endpoint, a form and the cart page.</i></p>
+**Made for two moments:**
+
+- **Your AI assistant just changed a lot of code.** Loomi shows the new and changed functions on a map, what they connect to, and any likely problems it finds in them, so you can review by understanding instead of scrolling.
+- **You just joined a big codebase.** Pick one page or endpoint and follow it step by step, reading the code for each step as you go.
 
 ## The problem
 
@@ -53,11 +56,17 @@ When an AI agent changes 8 files and writes 400 lines in seconds, developers fac
 
 ### Review AI-generated code and pull requests
 
-Instead of squinting at a large diff, run `npx heyloomi` and open **Review changes**. See what the AI actually wired up: new middleware, affected pages and endpoints, and new warnings such as N+1 loops or dead code, before you merge. For a pull request, check out its branch first.
+Instead of squinting at a large diff, run `npx heyloomi` and open **Review changes**:
 
-### Learn an unfamiliar codebase
+1. **See what changed:** new warnings such as N+1 loops or dead code, the pages and endpoints affected, and every new or changed function.
+2. **See where it fits:** open an endpoint, and its map tags the functions that are **new** or **changed**.
+3. **See how it works:** double-click a function to walk through its steps, with the matching lines highlighted beside it.
 
-New to a repo, or want to know how your own project works under the hood? Click an endpoint such as `POST /api/v1/checkout` to see only that path: route → controller → service → database.
+For a pull request, check out its branch first.
+
+### Learn a big codebase without being overwhelmed
+
+New to a repo, or want to know how your own project works under the hood? You don't have to read all of it. Click one endpoint, such as `POST /api/v1/checkout`, to see only that path: route → controller → service → database. Click any card to read its code, and go deeper when you are ready.
 
 ### Trace complex functions, loops and async logic
 
@@ -84,7 +93,7 @@ npx heyloomi
 
 **2. Look at the map.** Your browser opens at http://localhost:26862.
 
-**3. Click a page or endpoint** in the sidebar to see what it runs. Double-click any card to go inside it.
+**3. Review or explore.** To check what your AI assistant did, press **Review changes**. To learn the code, click a page or endpoint in the sidebar and double-click any card to go inside it.
 
 Press `Ctrl+C` in the terminal to stop.
 
@@ -105,11 +114,30 @@ loomi "/path/to/your/project"
 
 The pictures below come from a small shop with a React frontend and an Express backend.
 
+### Review what the AI changed
+
+**Review changes** compares your code with an earlier version from git: your last commit, an earlier one, or the point where you left a branch.
+
+![A review listing two new warnings, the affected page and endpoints, and four new or changed functions](https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/review.webp)
+
+It lists:
+
+- pages and endpoints that were added, removed, or now run through different middleware or layouts
+- existing ones that run changed code
+- warnings that are new or gone
+- every function that is new, changed or removed
+
+Click a page or endpoint in the list to open its map. The functions that changed are tagged there, so you can see how the new code fits in with the old.
+
+Open a file to read its changes and tick **Viewed** when you are done. The tick clears if the file changes again.
+
+Loomi only reads your repository. It never checks out, stashes or commits. To review someone else's branch, check it out first. Changes to constants, types and settings are listed, but their effect is not traced.
+
 ### Follow a request
 
 Pick an endpoint in the sidebar. You see its middleware, its handler, the functions they call, and the tables and outside services they reach.
 
-![The path of POST /api/orders, from middleware to the database](https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/request.webp)
+![The path of POST /api/orders during a review, with new and changed functions tagged](https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/request.webp)
 
 A solid line is a call the code states directly. A dashed call line was inferred from a name, for example with injected dependencies. Treat it as likely, not certain.
 
@@ -129,23 +157,9 @@ The trail above the map shows how you got there. Click a step on it, or use the 
 
 ### Check the impact before a change
 
-Select a function, component or table and open **Impact**. It lists everything that depends on it, up to the endpoints and pages. The picture at the top of this page is an impact view.
+Select a function, component or table and open **Impact**. It lists everything that depends on it, up to the endpoints and pages.
 
-### Review your changes
-
-**Review changes** compares your code with an earlier version from git: your last commit, an earlier one, or the point where you left a branch.
-
-![A review showing one rewired endpoint, and a page and an endpoint that may behave differently](https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/review.webp)
-
-It lists:
-
-- pages and endpoints that were added, removed, or now run through different middleware or layouts
-- existing ones that run changed code
-- warnings that are new or gone
-
-Open a file to read its changes and tick **Viewed** when you are done. The tick clears if the file changes again.
-
-Loomi only reads your repository. It never checks out, stashes or commits. To review someone else's branch, check it out first. Changes to constants, types and settings are listed, but their effect is not traced.
+![Everything that depends on the priceOf function: an endpoint, a form and the cart page](https://raw.githubusercontent.com/Sujal-das-00/loomi/main/docs/images/impact.webp)
 
 ### Open the code in VS Code
 

@@ -64,7 +64,12 @@ export function frame(placed: Drawing, room: Room): { x: number; y: number; zoom
   const c = placed.cards.find((card) => card.id === placed.focus) ?? placed.cards[0];
   if (c && whole < LEGIBLE) {
     const down = placed.direction === 'TB';
-    if (placed.width * zoom > width) x = (down ? room.width / 2 : room.width * 0.24) - (c.x + c.boxWidth / 2) * zoom;
+    if (placed.width * zoom > width) {
+      const centred = (down ? room.width / 2 : room.width * 0.24) - (c.x + c.boxWidth / 2) * zoom;
+      // No empty space on one side while cards are cut off on the other.
+      const side = Math.min(SIDE, Math.max(8, (room.width - placed.width * zoom) / 2));
+      x = Math.min(side, Math.max(room.width - side - placed.width * zoom, centred));
+    }
     if (placed.height * zoom > height) {
       y = (down ? TOP + 24 : placed.iso ? TOP + (c.boxHeight * zoom) / 2 : room.height / 2) - (c.y + c.boxHeight / 2) * zoom;
     }
