@@ -27,7 +27,7 @@
 </p>
 
 ```bash
-npx loomi "/path/to/your/project"
+npx heyloomi "/path/to/your/project"
 ```
 
 <p align="center">
@@ -53,7 +53,7 @@ When an AI agent changes 8 files and writes 400 lines in seconds, developers fac
 
 ### Review AI-generated code and pull requests
 
-Instead of squinting at a large diff, run `npx loomi` and open **Review changes**. See what the AI actually wired up: new middleware, affected pages and endpoints, and new warnings such as N+1 loops or dead code, before you merge. For a pull request, check out its branch first.
+Instead of squinting at a large diff, run `npx heyloomi` and open **Review changes**. See what the AI actually wired up: new middleware, affected pages and endpoints, and new warnings such as N+1 loops or dead code, before you merge. For a pull request, check out its branch first.
 
 ### Learn an unfamiliar codebase
 
@@ -79,7 +79,7 @@ You need [Node.js](https://nodejs.org) 22.12 or newer.
 
 ```bash
 cd your-project
-npx loomi
+npx heyloomi
 ```
 
 **2. Look at the map.** Your browser opens at http://localhost:26862.
@@ -88,10 +88,10 @@ npx loomi
 
 Press `Ctrl+C` in the terminal to stop.
 
-To keep the command installed:
+To keep it installed, so you can type just `loomi`:
 
 ```bash
-npm install -g loomi
+npm install -g heyloomi
 loomi "/path/to/your/project"
 ```
 

@@ -10,7 +10,7 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "build": "npm run build -w @loomi/ui && npm run build -w loomi",
+    "build": "npm run build -w @loomi/ui && npm run build -w heyloomi",
     "start": "node packages/cli/dist/index.js",
     "studio": "npm run build && node packages/cli/dist/index.js",
     "dev:ui": "npm run dev -w @loomi/ui",

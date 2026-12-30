@@ -1,5 +1,5 @@
 {
-  "name": "loomi",
+  "name": "heyloomi",
   "version": "0.1.0",
   "description": "Map a JavaScript or TypeScript codebase: endpoints, pages, components, call graphs and the impact of a change. Runs entirely on your machine.",
   "license": "MIT",
@@ -28,6 +28,7 @@
   ],
   "type": "module",
   "bin": {
+    "heyloomi": "dist/index.js",
     "loomi": "dist/index.js"
   },
   "files": [
