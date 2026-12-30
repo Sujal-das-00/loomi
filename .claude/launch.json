@@ -1,0 +1,15 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "studio",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "packages/cli/dist/index.js",
+        ".",
+        "--no-open"
+      ],
+      "port": 26862
+    }
+  ]
+}

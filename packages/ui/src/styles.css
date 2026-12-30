@@ -1,0 +1,126 @@
+@import 'tailwindcss';
+@import '@xyflow/react/dist/base.css';
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+  --color-ink: #0b1422;
+  --color-panel: #131f31;
+  --color-raised: #1b2a40;
+  --color-line: #26374f;
+  --color-text: #e6edf6;
+  --color-soft: #a9b8cc;
+  --color-faint: #7f91a9;
+  --color-accent: #2dd4bf;
+  --color-risk: #fbbf24;
+  --color-add: #4ade80;
+  --color-del: #f87171;
+}
+
+:root {
+  color-scheme: dark;
+}
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  background: var(--color-ink);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  overflow: hidden;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+* {
+  scrollbar-color: #33475f transparent;
+  scrollbar-width: thin;
+}
+
+.react-flow__node {
+  cursor: pointer;
+}
+.react-flow__handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.card {
+  --glow: 0%;
+  border: 1px solid color-mix(in srgb, var(--kind) 55%, transparent);
+  background: linear-gradient(100deg, color-mix(in srgb, var(--kind) 17%, #131f31), #131f31 75%);
+  box-shadow: 0 0 calc(var(--glow) * 0.24) color-mix(in srgb, var(--kind) 45%, transparent);
+  transition: border-color 120ms, box-shadow 120ms, opacity 120ms;
+}
+.card:hover {
+  border-color: var(--kind);
+}
+.card[data-selected='true'] {
+  border-color: var(--kind);
+  box-shadow:
+    0 0 0 1px var(--kind),
+    0 0 22px color-mix(in srgb, var(--kind) 45%, transparent);
+}
+.card[data-risk='true'] {
+  border-color: var(--color-risk);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--color-risk) 38%, transparent);
+}
+.card[data-risk='true'][data-selected='true'] {
+  box-shadow:
+    0 0 0 1px var(--color-risk),
+    0 0 26px color-mix(in srgb, var(--color-risk) 55%, transparent);
+}
+/* A second edge gives standing cards some thickness. */
+.card[data-iso='true'] {
+  filter: drop-shadow(-3px 2px 0 color-mix(in srgb, var(--kind) 42%, #0b1422));
+}
+
+.wire-moving {
+  stroke-dasharray: 2 12;
+  stroke-linecap: round;
+  animation: wire 0.9s linear infinite;
+}
+@keyframes wire {
+  to {
+    stroke-dashoffset: -14;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wire-moving {
+    animation: none;
+  }
+  .spin {
+    animation: none !important;
+  }
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The box around a standing card is mostly empty, so only the card itself is a target. */
+.iso .card {
+  pointer-events: all;
+}
+.react-flow__attribution {
+  background: transparent;
+  font-size: 10px;
+}
+.react-flow__attribution a {
+  color: #56687f;
+}
