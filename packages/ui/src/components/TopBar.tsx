@@ -1,8 +1,9 @@
 import type { GraphNode } from '@loomi/analyzer/schema';
-import { ChevronDown, Code, Download, FolderOpen, GitBranch, GitCompare, PanelLeft, RefreshCw } from 'lucide-react';
+import { ChevronDown, Download, FolderOpen, GitBranch, GitCompare, PanelLeft, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { GraphIndex } from '../lib/graph-index';
 import type { Level } from '../lib/view';
+import logo from '../logo.svg';
 import { Search } from './Search';
 
 /** Named after what the project has, so a frontend is not described in backend words. */
@@ -40,7 +41,7 @@ export function TopBar({ index, level, busy, canExport, reviewing, sidebar, onSi
         <PanelLeft size={17} aria-hidden />
       </button>
       <h1 className="flex shrink-0 items-center gap-2 text-[15px] font-semibold">
-        <Code size={18} className="text-accent" aria-hidden />
+        <img src={logo} alt="" width={30} height={30} />
         <span className="hidden xl:inline" aria-hidden>Loomi</span>
         <span className="sr-only">Loomi</span>
       </h1>

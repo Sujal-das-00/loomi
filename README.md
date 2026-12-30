@@ -1,3 +1,7 @@
+<p align="center">
+  <img alt="" width="120" src="https://raw.githubusercontent.com/Sujal-das-00/loomi/main/packages/ui/src/logo.svg">
+</p>
+
 <h1 align="center">Loomi</h1>
 
 <p align="center">

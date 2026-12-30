@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Loomi</title>
+  <path fill="none" stroke="#f97316" stroke-width="3" stroke-linecap="round" d="M7.5 16.5Q4.5 14 3.6 10.5M15.5 12Q13.6 8.5 14 4.5M48.5 12Q50.4 8.5 50 4.5M56.5 16.5Q59.5 14 60.4 10.5"/>
+  <path fill="#fb923c" stroke="#2b1608" stroke-width="2.6" stroke-linejoin="round" d="M3.8 40C3 22.5 8 12.5 17.5 12.5C25 12.5 27.5 21.5 32 21.5S39 12.5 46.5 12.5C56 12.5 61 22.5 60.2 40z"/>
+  <clipPath id="c17"><ellipse cx="17.6" cy="40" rx="13.8" ry="15.2"/></clipPath>
+  <ellipse cx="17.6" cy="40" rx="13.8" ry="15.2" fill="#fff"/>
+  <g clip-path="url(#c17)">
+    <circle cx="20.4" cy="38.6" r="11.2" fill="#f97316"/>
+    <circle cx="20.4" cy="38.6" r="8.7" fill="#2b1608"/>
+    <circle cx="17.1" cy="34.9" r="3.7" fill="#fff"/>
+    <circle cx="24.1" cy="42.3" r="1.7" fill="#fff"/>
+  </g>
+  <ellipse cx="17.6" cy="40" rx="13.8" ry="15.2" fill="none" stroke="#2b1608" stroke-width="2.6"/>
+  <clipPath id="c46"><ellipse cx="46.4" cy="40" rx="13.8" ry="15.2"/></clipPath>
+  <ellipse cx="46.4" cy="40" rx="13.8" ry="15.2" fill="#fff"/>
+  <g clip-path="url(#c46)">
+    <circle cx="49.2" cy="38.6" r="11.2" fill="#f97316"/>
+    <circle cx="49.2" cy="38.6" r="8.7" fill="#2b1608"/>
+    <circle cx="45.9" cy="34.9" r="3.7" fill="#fff"/>
+    <circle cx="52.9" cy="42.3" r="1.7" fill="#fff"/>
+  </g>
+  <ellipse cx="46.4" cy="40" rx="13.8" ry="15.2" fill="none" stroke="#2b1608" stroke-width="2.6"/>
+</svg>
