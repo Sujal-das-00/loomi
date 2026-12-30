@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="#the-problem">The problem</a> ·
+  <a href="#use-cases">Use cases</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#guide">Guide</a> ·
   <a href="#what-it-supports">What it supports</a> ·
@@ -33,25 +34,38 @@ npx loomi "/path/to/your/project"
 
 ## The problem
 
-You need to change one function. Before you touch it, you want to know:
+AI coding assistants such as Cursor, Claude Code, Copilot and Windsurf have made writing code much faster. Reading, reviewing and understanding that code is now the bottleneck.
 
-- **What will this break?** Searching for the name finds text. It does not tell you that a page in another folder depends on it through an API request.
-- **What happens when this request comes in?** The answer is spread over a route file, some middleware, a controller, a service and a query.
-- **What did this change really affect?** A diff shows the lines that moved. It does not show the endpoints and pages that now behave differently.
+When an AI agent changes 8 files and writes 400 lines in seconds, developers face four problems:
 
-This gets harder when the code is new to you, or when an AI assistant wrote a lot of it and you are the one who has to approve it.
+1. **You lose the mental model.** Reading a raw diff line by line makes it hard to see where a request enters, how data moves between files, what changes state and what gets returned.
+2. **Bugs hide in plain sight.** AI-written code can look right and still have structural problems: database or API calls inside loops (N+1), async calls whose errors nobody catches, and dead functions left behind after a refactor.
+3. **Learners and new developers get stuck.** Students and junior developers can end up with working code they cannot trace, debug or confidently explain.
+4. **Diagrams go stale or turn into clutter.** Hand-drawn architecture diagrams soon fall out of date, and automatic "whole repo" graphs become unreadable hairballs.
 
-Loomi reads the project and draws those answers:
+**Loomi solves this with progressive zoom.** It reads your code locally and lets you move from a page or API endpoint, down to its function calls, down to a single loop, with the exact code highlighted beside the map. No uploads, no accounts, no API keys.
 
-| You want to know | Loomi shows you |
-| --- | --- |
-| What does this request or page run? | The full path, from route to database or from page to API request |
-| Who uses this function? | Everything that calls it and everything it calls |
-| What happens inside it? | Its steps, branches and loops, beside the code |
-| What breaks if I change it? | Every function, endpoint and page that depends on it |
-| What did this change affect? | A review of your git changes, by page and endpoint |
+## Use cases
 
-It runs on your machine, uploads nothing, and needs no account, API key or configuration.
+### Review AI-generated code and pull requests
+
+Instead of squinting at a large diff, run `npx loomi` and open **Review changes**. See what the AI actually wired up: new middleware, affected pages and endpoints, and new warnings such as N+1 loops or dead code, before you merge. For a pull request, check out its branch first.
+
+### Learn an unfamiliar codebase
+
+New to a repo, or want to know how your own project works under the hood? Click an endpoint such as `POST /api/v1/checkout` to see only that path: route → controller → service → database.
+
+### Trace complex functions, loops and async logic
+
+When a function is dense with nested `if`/`else` branches, loops and `await` calls, open **Loops & flow**. Click any block to jump to its exact lines in the code panel.
+
+### Debug and check the blast radius
+
+Before you refactor a shared helper or a database query, open **Impact**. See which functions, endpoints and pages depend on it before you touch a line.
+
+### Explore private code safely
+
+All parsing and drawing happens on your machine, so you can inspect proprietary or client code without uploading any of it to a third-party server.
 
 ## Quick start
 
