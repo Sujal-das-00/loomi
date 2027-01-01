@@ -98,11 +98,24 @@ def clip(s, n=80):
     s = re.sub(r"\s+", " ", (s or "")).strip()
     return s if len(s) <= n else s[: n - 1] + "…"
 
-def seg(src, node):
+def seg(lines, node):
     try:
-        return ast.get_source_segment(src, node) or ""
+        sl = node.lineno - 1
+        el = node.end_lineno - 1
+        sc = node.col_offset
+        ec = node.end_col_offset
+        if sl == el:
+            return lines[sl][sc:ec]
+        parts = [lines[sl][sc:]]
+        for i in range(sl + 1, el):
+            parts.append(lines[i])
+        parts.append(lines[el][:ec])
+        return "\n".join(parts)
     except Exception:
         return ""
+
+def norm_text(s):
+    return re.sub(r"\s+", " ", (s or "")).strip()
 
 def unparse(node):
     if node is None:
@@ -140,9 +153,17 @@ def parse_routes(decorators):
         if not isinstance(dec, ast.Call) or not isinstance(dec.func, ast.Attribute):
             continue
         attr = dec.func.attr.lower()
-        route_path = "/"
+        route_path = None
         if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
             route_path = dec.args[0].value
+        if route_path is None:
+            wanted_kw = "rule" if attr == "route" else "path"
+            for kw in dec.keywords:
+                if kw.arg == wanted_kw and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    route_path = kw.value.value
+                    break
+        if route_path is None:
+            route_path = "/"
         if attr in FASTAPI_METHODS:
             if attr == "api_route":
                 methods = ["GET"]
@@ -170,7 +191,7 @@ def call_target(node):
         return (unparse(fn.value), fn.attr)
     return (None, "")
 
-def walk_fn_body(fn_node, src, rel):
+def walk_fn_body(fn_node, lines, rel):
     calls, loops, returns, steps = [], [], [], []
     loop_seq = 0
     step_seq = 0
@@ -181,10 +202,32 @@ def walk_fn_body(fn_node, src, rel):
         return f"s{step_seq}"
 
     def collect_expr_calls(node, loop_id, awaited=False):
+        nonlocal loop_seq
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             return
         if isinstance(node, ast.Await):
             collect_expr_calls(node.value, loop_id, awaited=True)
+            return
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            current_loop = loop_id
+            for gen in node.generators:
+                collect_expr_calls(gen.iter, current_loop, False)
+                loop_seq += 1
+                comp_lid = f"loop:{rel}:{getattr(node, 'lineno', 1)}:c{loop_seq}"
+                loops.append({
+                    "id": comp_lid,
+                    "kind": "async for" if getattr(gen, "is_async", 0) else "for",
+                    "line": getattr(node, "lineno", 1),
+                    "endLine": getattr(node, "end_lineno", getattr(node, "lineno", 1)),
+                })
+                current_loop = comp_lid
+                for if_clause in gen.ifs:
+                    collect_expr_calls(if_clause, current_loop, False)
+            if isinstance(node, ast.DictComp):
+                collect_expr_calls(node.key, current_loop, False)
+                collect_expr_calls(node.value, current_loop, False)
+            else:
+                collect_expr_calls(node.elt, current_loop, False)
             return
         if isinstance(node, ast.Call):
             base, name = call_target(node)
@@ -226,6 +269,17 @@ def walk_fn_body(fn_node, src, rel):
             return find_first_call(node.value)
         return None
 
+    def attach_call_meta(step, expr):
+        fc = find_first_call(expr)
+        if fc:
+            base, name = call_target(fc[0])
+            step["awaits"] = bool(fc[1])
+            step["callName"] = name
+            step["callBase"] = base
+            ek, _, _ = classify_effect(fc[0])
+            if ek:
+                step["touches"] = ek
+
     def visit_stmts(stmts, loop_id, inside):
         nonlocal loop_seq
         for stmt in stmts:
@@ -233,14 +287,15 @@ def walk_fn_body(fn_node, src, rel):
                 continue
             sl = getattr(stmt, "lineno", 1)
             el = getattr(stmt, "end_lineno", sl)
-            raw = clip(seg(src, stmt) or unparse(stmt) or "", 100)
+            full_text = norm_text(seg(lines, stmt) or unparse(stmt) or "")
+            raw = clip(full_text, 100)
 
             if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
                 loop_seq += 1
                 lid = f"loop:{rel}:{sl}:{loop_seq}"
                 kind = "while" if isinstance(stmt, ast.While) else ("async for" if isinstance(stmt, ast.AsyncFor) else "for")
                 if isinstance(stmt, ast.While):
-                    collect_expr_calls(stmt.test, loop_id)
+                    collect_expr_calls(stmt.test, lid)
                     header = f"while {clip(unparse(stmt.test) or '', 60)}"
                 else:
                     collect_expr_calls(stmt.iter, loop_id)
@@ -283,6 +338,12 @@ def walk_fn_body(fn_node, src, rel):
                     hs = next_step_id()
                     steps.append({"id": hs, "kind": "catch", "label": label, "detail": "", "startLine": hsl, "endLine": hel, "awaits": False, "text": label, "inside": {"id": sid, "side": "catch"}})
                     visit_stmts(h.body, loop_id, {"id": hs, "side": "catch"})
+                if stmt.orelse:
+                    es = next_step_id()
+                    esl = stmt.orelse[0].lineno
+                    eel = getattr(stmt.orelse[-1], "end_lineno", esl)
+                    steps.append({"id": es, "kind": "branch", "label": "else", "detail": "", "startLine": esl, "endLine": eel, "awaits": False, "text": "else", "inside": {"id": sid, "side": "else"}})
+                    visit_stmts(stmt.orelse, loop_id, {"id": es, "side": "else"})
                 if stmt.finalbody:
                     fs = next_step_id()
                     steps.append({"id": fs, "kind": "finally", "label": "finally", "detail": "", "startLine": stmt.finalbody[0].lineno, "endLine": stmt.finalbody[-1].end_lineno, "awaits": False, "text": "finally", "inside": {"id": sid, "side": "finally"}})
@@ -300,7 +361,9 @@ def walk_fn_body(fn_node, src, rel):
                     collect_expr_calls(stmt.value, loop_id)
                     returns.append(clip(unparse(stmt.value) or "", 60))
                 sid = next_step_id()
-                step = {"id": sid, "kind": "return", "label": raw or "return", "detail": "", "startLine": sl, "endLine": el, "awaits": isinstance(stmt.value, ast.Await), "text": raw or "return"}
+                step = {"id": sid, "kind": "return", "label": raw or "return", "detail": "", "startLine": sl, "endLine": el, "awaits": isinstance(stmt.value, ast.Await), "text": full_text or "return"}
+                if stmt.value is not None:
+                    attach_call_meta(step, stmt.value)
                 if inside:
                     step["inside"] = inside
                 steps.append(step)
@@ -310,7 +373,7 @@ def walk_fn_body(fn_node, src, rel):
                 if stmt.exc is not None:
                     collect_expr_calls(stmt.exc, loop_id)
                 sid = next_step_id()
-                step = {"id": sid, "kind": "throw", "label": raw or "raise", "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": raw or "raise"}
+                step = {"id": sid, "kind": "throw", "label": raw or "raise", "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": full_text or "raise"}
                 if inside:
                     step["inside"] = inside
                 steps.append(step)
@@ -321,8 +384,8 @@ def walk_fn_body(fn_node, src, rel):
                 continue
 
             collect_expr_calls(stmt, loop_id)
-            fc = find_first_call(stmt)
             sid = next_step_id()
+            fc = find_first_call(stmt)
             step = {
                 "id": sid,
                 "kind": "call" if fc else "step",
@@ -330,16 +393,10 @@ def walk_fn_body(fn_node, src, rel):
                 "detail": "",
                 "startLine": sl,
                 "endLine": el,
-                "awaits": bool(fc and fc[1]),
-                "text": raw,
+                "awaits": False,
+                "text": full_text,
             }
-            if fc:
-                base, name = call_target(fc[0])
-                step["callName"] = name
-                step["callBase"] = base
-                ek, _, _ = classify_effect(fc[0])
-                if ek:
-                    step["touches"] = ek
+            attach_call_meta(step, stmt)
             if inside:
                 step["inside"] = inside
             steps.append(step)
@@ -352,7 +409,10 @@ def parse_file(rel, src):
         tree = ast.parse(src, filename=rel)
     except SyntaxError as exc:
         return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "error": f"line {exc.lineno}: {exc.msg}"}
+    except (RecursionError, ValueError) as exc:
+        return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "error": f"{type(exc).__name__}: {exc}"}
 
+    lines = src.splitlines()
     imports = []
     functions = []
     module_calls = []
@@ -371,7 +431,7 @@ def parse_file(rel, src):
         params = [a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
         decs = [clip(unparse(d) or "", 80) for d in node.decorator_list]
         routes = parse_routes(node.decorator_list)
-        calls, loops, returns, steps = walk_fn_body(node, src, rel)
+        calls, loops, returns, steps = walk_fn_body(node, lines, rel)
         functions.append({
             "name": full_name,
             "simpleName": simple,
@@ -390,33 +450,36 @@ def parse_file(rel, src):
             "hasDecorator": bool(node.decorator_list),
         })
 
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Import):
-            for alias in stmt.names:
-                imports.append({"module": None, "name": alias.name, "alias": alias.asname or alias.name.split(".")[0], "level": 0})
-        elif isinstance(stmt, ast.ImportFrom):
-            for alias in stmt.names:
-                imports.append({"module": stmt.module, "name": alias.name, "alias": alias.asname or alias.name, "level": stmt.level or 0})
-        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            add_fn(stmt)
-            collect_names(stmt)
-        elif isinstance(stmt, ast.ClassDef):
-            for item in stmt.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    add_fn(item, stmt.name)
-            collect_names(stmt)
-        else:
-            collect_names(stmt)
-            for n in ast.walk(stmt):
-                if isinstance(n, ast.Call):
-                    base, name = call_target(n)
-                    if name:
-                        ek, eo, el = classify_effect(n)
-                        module_calls.append({
-                            "name": name, "base": base, "text": clip(unparse(n) or name, 120),
-                            "line": getattr(n, "lineno", 1), "endLine": getattr(n, "end_lineno", getattr(n, "lineno", 1)),
-                            "awaits": False, "loopId": None, "effectKind": ek, "effectOp": eo, "effectLabel": el,
-                        })
+    try:
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    imports.append({"module": None, "name": alias.name, "alias": alias.asname or alias.name.split(".")[0], "level": 0})
+            elif isinstance(stmt, ast.ImportFrom):
+                for alias in stmt.names:
+                    imports.append({"module": stmt.module, "name": alias.name, "alias": alias.asname or alias.name, "level": stmt.level or 0})
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                add_fn(stmt)
+                collect_names(stmt)
+            elif isinstance(stmt, ast.ClassDef):
+                for item in stmt.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        add_fn(item, stmt.name)
+                collect_names(stmt)
+            else:
+                collect_names(stmt)
+                for n in ast.walk(stmt):
+                    if isinstance(n, ast.Call):
+                        base, name = call_target(n)
+                        if name:
+                            ek, eo, el = classify_effect(n)
+                            module_calls.append({
+                                "name": name, "base": base, "text": clip(unparse(n) or name, 120),
+                                "line": getattr(n, "lineno", 1), "endLine": getattr(n, "end_lineno", getattr(n, "lineno", 1)),
+                                "awaits": False, "loopId": None, "effectKind": ek, "effectOp": eo, "effectLabel": el,
+                            })
+    except (RecursionError, ValueError) as exc:
+        return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "error": f"{type(exc).__name__}: {exc}"}
 
     return {
         "path": rel,
