@@ -442,7 +442,8 @@ function findPython(): string | null {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 5_000,
       }).toString();
-      if (/^Python 3\./.test(version.trim())) {
+      const match = /^Python 3\.(\d+)/.exec(version.trim());
+      if (match && Number(match[1]) >= 9) {
         cachedPython = bin;
         return bin;
       }

@@ -214,7 +214,7 @@ These come from reading the code, not running it. Check before you delete or rew
 
 ### When Loomi will not help
 
-- **Other languages and frameworks.** Go, Rust, Vue, Svelte and Astro are not mapped. A note says so when a folder has Vue, Svelte or Astro files. Python analysis requires Python 3 on `PATH` (otherwise Loomi adds a notice and skips `.py` files).
+- **Other languages and frameworks.** Go, Rust, Vue, Svelte and Astro are not mapped. A note says so when a folder has Vue, Svelte or Astro files. Python analysis checks `python3`, then `python`, on `PATH` and requires Python 3.9 or later (otherwise Loomi adds a notice and skips `.py` files).
 - **State libraries.** Redux and Zustand stores are not shown as shared state.
 - **Routes built at runtime.** If a path is only known when the app runs, it cannot be listed. A note says where that happens.
 - **Measuring speed.** Loomi reads code and does not run it, so it cannot tell you how long anything takes.

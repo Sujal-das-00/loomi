@@ -50,7 +50,7 @@ export function analyzePython(root: string, walked: WalkResult, started: number)
   const notices = [...walked.notices];
   const { parsed, pythonMissing, error } = parsePythonFiles(inputs);
   if (pythonMissing) {
-    notices.push(`Python 3 is not installed, so ${inputs.length} Python file(s) were not mapped.`);
+    notices.push(`Python 3.9 or later is not installed, so ${inputs.length} Python file(s) were not mapped.`);
     return emptyAnalysis(root, notices, sources, started);
   }
   if (error) {
