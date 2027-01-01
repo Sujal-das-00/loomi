@@ -15,6 +15,11 @@ import {
 import type { WalkResult } from '../walk.js';
 import { parsePythonFiles, type PyCall, type PyFileData, type PyFunction } from './ast.js';
 
+const joinRoutePaths = (prefix: string, routePath: string): string => {
+  const segs = [prefix, routePath].flatMap((p) => p.split('/')).filter(Boolean);
+  return segs.length ? `/${segs.join('/')}` : '/';
+};
+
 const toPosix = (p: string) => p.split(path.sep).join('/');
 const isTestPath = (rel: string) => /(?:^|\/)(?:tests?\/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$)/i.test(rel);
 
@@ -103,6 +108,36 @@ export function analyzePython(root: string, walked: WalkResult, started: number)
     }
     return null;
   };
+
+  // Resolve mounted router prefixes (e.g. `app.include_router(router, prefix="/api")`).
+  const mountedPrefixes = new Map<string, string>();
+  for (const file of parsed) {
+    for (const mount of file.routerMounts ?? []) {
+      const localKey = `${file.path}::${mount.router}`;
+      if (file.routerPrefixes?.[mount.router]) {
+        mountedPrefixes.set(localKey, mount.prefix);
+        continue;
+      }
+      // Imported router: `from routers.orders import router [as r]` or `orders.router`
+      if (mount.router.includes('.')) {
+        const [alias, attr] = mount.router.split('.', 2);
+        for (const imp of file.imports) {
+          if (imp.alias === alias && attr) {
+            const modName = imp.module ? `${imp.module}.${imp.name}` : imp.name;
+            const targetFile = resolveImportFile(file, modName, imp.level);
+            if (targetFile) mountedPrefixes.set(`${targetFile.path}::${attr}`, mount.prefix);
+          }
+        }
+      } else {
+        for (const imp of file.imports) {
+          if (imp.alias === mount.router && imp.module !== null) {
+            const targetFile = resolveImportFile(file, imp.module, imp.level);
+            if (targetFile) mountedPrefixes.set(`${targetFile.path}::${imp.name}`, mount.prefix);
+          }
+        }
+      }
+    }
+  }
 
   const resolveCall = (from: IndexedFn, call: PyCall): IndexedFn | null => {
     // Same-class method call: self.foo() / cls.foo()
@@ -302,24 +337,26 @@ export function analyzePython(root: string, walked: WalkResult, started: number)
 
     // FastAPI / Flask endpoint nodes.
     for (const route of fn.routes) {
-      const epId = allocId(`py:ep:${route.method}:${route.path}:${file.path}`);
+      const mountPrefix = route.router ? (mountedPrefixes.get(`${file.path}::${route.router}`) ?? '') : '';
+      const fullPath = mountPrefix ? joinRoutePaths(mountPrefix, route.path) : route.path;
+      const epId = allocId(`py:ep:${route.method}:${fullPath}:${file.path}`);
       nodes.set(epId, {
         id: epId,
         type: 'endpoint',
-        label: `${route.method} ${route.path}`,
+        label: `${route.method} ${fullPath}`,
         filePath: file.path,
         startLine: fn.startLine,
         endLine: fn.endLine,
         metadata: {
           httpMethod: route.method,
-          route: route.path,
+          route: fullPath,
           framework: route.framework,
           riskFlags: [...new Set(risks.map((r) => r.code))],
           chain: [item.id],
           steps: [fn.name],
         },
       });
-      addEdge(epId, item.id, 'routes_to', `${route.method} ${route.path}`, { endpointId: epId, line: fn.startLine });
+      addEdge(epId, item.id, 'routes_to', `${route.method} ${fullPath}`, { endpointId: epId, line: fn.startLine });
       endpoints++;
     }
 
@@ -489,7 +526,8 @@ function buildPyFlow(
     item.fn.steps.filter((s) => s.inside?.id === parentId && (side === undefined || s.inside?.side === side));
 
   type Exit = { id: string; label: string };
-  const connectSeq = (seq: typeof item.fn.steps, entries: Exit[]): Exit[] => {
+  type LoopCtx = { id: string; breaks: Exit[] };
+  const connectSeq = (seq: typeof item.fn.steps, entries: Exit[], loopCtx?: LoopCtx): Exit[] => {
     let current = entries;
     for (const step of seq) {
       if (!current.length) break;
@@ -497,42 +535,48 @@ function buildPyFlow(
 
       if (step.kind === 'return' || step.kind === 'throw') {
         current = [];
+      } else if (step.control === 'break' && loopCtx) {
+        loopCtx.breaks.push({ id: step.id, label: 'break' });
+        current = [];
+      } else if (step.control === 'continue' && loopCtx) {
+        addFlowEdge(step.id, loopCtx.id, 'continue', true);
+        current = [];
       } else if (step.kind === 'loop') {
+        const innerLoop: LoopCtx = { id: step.id, breaks: [] };
         const body = childrenOf(step.id, 'each');
-        const bodyExits = connectSeq(body, [{ id: step.id, label: 'each' }]);
+        const bodyExits = connectSeq(body, [{ id: step.id, label: 'each' }], innerLoop);
         for (const e of bodyExits) addFlowEdge(e.id, step.id, 'next', true);
         const elseSteps = childrenOf(step.id, 'else');
-        if (elseSteps.length) {
-          current = connectSeq(elseSteps, [{ id: step.id, label: 'done' }]);
-        } else {
-          current = [{ id: step.id, label: 'done' }];
-        }
+        const doneExits = elseSteps.length
+          ? connectSeq(elseSteps, [{ id: step.id, label: 'done' }], loopCtx)
+          : [{ id: step.id, label: 'done' }];
+        current = [...doneExits, ...innerLoop.breaks];
       } else if (step.kind === 'branch' && step.label !== 'else') {
         const yes = childrenOf(step.id, 'yes');
         const no = childrenOf(step.id, 'no');
         const exits: Exit[] = [];
-        exits.push(...(yes.length ? connectSeq(yes, [{ id: step.id, label: 'yes' }]) : [{ id: step.id, label: 'yes' }]));
-        exits.push(...(no.length ? connectSeq(no, [{ id: step.id, label: 'no' }]) : [{ id: step.id, label: 'no' }]));
+        exits.push(...(yes.length ? connectSeq(yes, [{ id: step.id, label: 'yes' }], loopCtx) : [{ id: step.id, label: 'yes' }]));
+        exits.push(...(no.length ? connectSeq(no, [{ id: step.id, label: 'no' }], loopCtx) : [{ id: step.id, label: 'no' }]));
         current = exits;
       } else if (step.kind === 'try') {
         const tryBody = childrenOf(step.id, 'try');
         const catches = childrenOf(step.id, 'catch');
         const elseNodes = childrenOf(step.id, 'else');
         const finNodes = childrenOf(step.id, 'finally');
-        let exits: Exit[] = tryBody.length ? connectSeq(tryBody, [{ id: step.id, label: 'try' }]) : [{ id: step.id, label: 'try' }];
+        let exits: Exit[] = tryBody.length ? connectSeq(tryBody, [{ id: step.id, label: 'try' }], loopCtx) : [{ id: step.id, label: 'try' }];
         if (elseNodes.length) {
           const eNode = elseNodes[0]!;
           for (const pred of exits) addFlowEdge(pred.id, eNode.id, 'ok');
-          exits = connectSeq(childrenOf(eNode.id, 'else'), [{ id: eNode.id, label: '' }]);
+          exits = connectSeq(childrenOf(eNode.id, 'else'), [{ id: eNode.id, label: '' }], loopCtx);
         }
         for (const cNode of catches) {
           addFlowEdge(step.id, cNode.id, 'catch');
-          exits.push(...connectSeq(childrenOf(cNode.id, 'catch'), [{ id: cNode.id, label: '' }]));
+          exits.push(...connectSeq(childrenOf(cNode.id, 'catch'), [{ id: cNode.id, label: '' }], loopCtx));
         }
         if (finNodes.length) {
           const fNode = finNodes[0]!;
           for (const pred of exits) addFlowEdge(pred.id, fNode.id, 'finally');
-          exits = connectSeq(childrenOf(fNode.id, 'finally'), [{ id: fNode.id, label: '' }]);
+          exits = connectSeq(childrenOf(fNode.id, 'finally'), [{ id: fNode.id, label: '' }], loopCtx);
         }
         current = exits;
       } else {

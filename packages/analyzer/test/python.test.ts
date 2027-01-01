@@ -146,4 +146,123 @@ describe('Python analyzer', () => {
       },
     );
   });
+
+  it('combines APIRouter and include_router prefixes, and Flask Blueprint url_prefix', () => {
+    withTempPy(
+      {
+        'routers/__init__.py': '',
+        'routers/orders.py': [
+          'from fastapi import APIRouter',
+          'router = APIRouter(prefix="/orders")',
+          '@router.get("/open")',
+          'def open_orders():',
+          '    return []',
+        ].join('\n'),
+        'app.py': [
+          'from fastapi import FastAPI',
+          'from flask import Blueprint, Flask',
+          'from routers.orders import router as orders_router',
+          'app = FastAPI()',
+          'app.include_router(orders_router, prefix="/api")',
+          'bp = Blueprint("items", __name__, url_prefix="/items")',
+          '@bp.route("/list")',
+          'def list_items():',
+          '    return []',
+          'flask_app = Flask(__name__)',
+          'flask_app.register_blueprint(bp, url_prefix="/v2")',
+        ].join('\n'),
+      },
+      (dir) => {
+        const { graph } = analyze(dir);
+        const endpoints = graph.nodes.filter((n) => n.type === 'endpoint').map((n) => n.label);
+        expect(endpoints).toContain('GET /api/orders/open');
+        expect(endpoints).toContain('GET /v2/items/list');
+      },
+    );
+  });
+
+  it('wires break out of a loop and continue back to the loop start', () => {
+    withTempPy(
+      {
+        'loops.py': [
+          'def scan(items):',
+          '    for item in items:',
+          '        if item < 0:',
+          '            continue',
+          '        if item > 10:',
+          '            break',
+          '    return 0',
+        ].join('\n'),
+      },
+      (dir) => {
+        const analysis = analyze(dir);
+        const fn = analysis.graph.nodes.find((n) => n.label === 'scan')!;
+        const flow = analysis.flow(fn.id)!;
+        const loop = flow.nodes.find((n) => n.kind === 'loop')!;
+        const cont = flow.nodes.find((n) => n.label === 'continue')!;
+        const brk = flow.nodes.find((n) => n.label === 'break')!;
+        const ret = flow.nodes.find((n) => n.kind === 'return')!;
+
+        expect(flow.edges.some((e) => e.source === cont.id && e.target === loop.id && e.back)).toBe(true);
+        expect(flow.edges.some((e) => e.source === brk.id && e.target === ret.id)).toBe(true);
+        expect(flow.edges.some((e) => e.source === brk.id && e.target === loop.id)).toBe(false);
+      },
+    );
+  });
+
+  it('creates one database node per chained query', () => {
+    withTempPy(
+      {
+        'repo.py': [
+          'def get_order(session, order_id):',
+          '    return session.query("orders").filter_by(id=order_id).first()',
+        ].join('\n'),
+      },
+      (dir) => {
+        const { graph } = analyze(dir);
+        const dbNodes = graph.nodes.filter((n) => n.type === 'db');
+        expect(dbNodes).toHaveLength(1);
+        expect(dbNodes[0]!.label).toBe('orders');
+        const dbEdges = graph.edges.filter((e) => e.target === dbNodes[0]!.id);
+        expect(dbEdges).toHaveLength(1);
+        expect(dbEdges[0]!.metadata?.count).toBe(1);
+      },
+    );
+  });
+
+  it('keeps full condition text for if, for, and while steps while clipping only labels', () => {
+    const longCond = `${'a'.repeat(70)} and flag_end`;
+    const longIter = `items_${'b'.repeat(60)}_end`;
+    withTempPy(
+      {
+        'conds.py': [
+          'def f(flag_end):',
+          `    if ${longCond}:`,
+          '        pass',
+          `    for x in ${longIter}:`,
+          '        pass',
+          `    while ${longCond}:`,
+          '        break',
+        ].join('\n'),
+      },
+      (dir) => {
+        const analysis = analyze(dir);
+        const fn = analysis.graph.nodes.find((n) => n.label === 'f')!;
+        const flow = analysis.flow(fn.id)!;
+
+        const ifStep = flow.nodes.find((n) => n.label.startsWith('if '))!;
+        const forStep = flow.nodes.find((n) => n.label.startsWith('for '))!;
+        const whileStep = flow.nodes.find((n) => n.label.startsWith('while '))!;
+
+        expect(ifStep.label).toContain('…');
+        expect(ifStep.text).toBe(`if ${longCond}`);
+
+        expect(forStep.label).toContain('…');
+        expect(forStep.text).toBe(`for x in ${longIter}`);
+
+        expect(whileStep.label).toContain('…');
+        expect(whileStep.text).toBe(`while ${longCond}`);
+      },
+    );
+  });
 });

@@ -12,6 +12,12 @@ export interface PyRoute {
   framework: 'fastapi' | 'flask';
   method: string;
   path: string;
+  router?: string;
+}
+
+export interface PyRouterMount {
+  router: string;
+  prefix: string;
 }
 
 export interface PyCall {
@@ -47,6 +53,7 @@ export interface PyFlowStep {
   callBase?: string | null;
   text: string;
   inside?: { id: string; side: string };
+  control?: 'break' | 'continue';
 }
 
 export interface PyFunction {
@@ -73,6 +80,8 @@ export interface PyFileData {
   functions: PyFunction[];
   moduleCalls: PyCall[];
   referencedNames: string[];
+  routerPrefixes: Record<string, string>;
+  routerMounts: PyRouterMount[];
   error?: string;
 }
 
@@ -125,6 +134,62 @@ def unparse(node):
     except Exception:
         return None
 
+def join_route_paths(*parts):
+    segs = []
+    for p in parts:
+        if not p:
+            continue
+        s = p.strip("/")
+        if s:
+            segs.append(s)
+    return "/" + "/".join(segs) if segs else "/"
+
+def _extract_kw_str(call_node, kw_name):
+    for kw in call_node.keywords:
+        if kw.arg == kw_name and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+            return kw.value.value
+    return None
+
+def _is_db_call(call_node):
+    fn = call_node.func
+    if not isinstance(fn, ast.Attribute):
+        return False
+    method = fn.attr
+    base_str = unparse(fn.value) or ""
+    parts = base_str.lower().split(".")
+    tail = parts[-1] if parts else ""
+    if method in DB_WRITE_METHODS and (tail in DB_BASES or any(p in DB_BASES for p in parts) or method in {"insert_one", "update_one", "delete_one", "bulk_save_objects", "bulk_create"}):
+        return True
+    if method in DB_READ_METHODS and (tail in DB_BASES or any(p in DB_BASES for p in parts) or method in {"fetchone", "fetchall", "fetchmany", "executemany"}):
+        return True
+    return False
+
+def _db_chain_label(call_node):
+    """Walk down a chained DB expression to extract one stable label (model/table name or root object)."""
+    cur = call_node
+    model_label = None
+    root_name = None
+    while isinstance(cur, ast.Call) and isinstance(cur.func, ast.Attribute):
+        method = cur.func.attr
+        if method in {"query", "select", "get"} and cur.args:
+            arg = cur.args[0]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                model_label = arg.value
+            elif isinstance(arg, ast.Name):
+                model_label = arg.id
+            elif isinstance(arg, ast.Attribute):
+                model_label = unparse(arg)
+        if isinstance(cur.func.value, ast.Call) and _is_db_call(cur.func.value):
+            cur = cur.func.value
+            continue
+        base_str = unparse(cur.func.value) or ""
+        root_name = base_str.split(".")[0] if base_str else None
+        # Django style: Model.objects.filter(...)
+        if root_name and ".objects" in base_str:
+            root_name = base_str.split(".objects")[0]
+        break
+    return model_label or root_name or "database"
+
 def classify_effect(call_node):
     fn = call_node.func
     if isinstance(fn, ast.Attribute):
@@ -141,29 +206,30 @@ def classify_effect(call_node):
                     label = m.group(1)
             return ("external_api", "read", label)
         if method in DB_WRITE_METHODS and (tail in DB_BASES or any(p in DB_BASES for p in parts) or method in {"insert_one", "update_one", "delete_one", "bulk_save_objects", "bulk_create"}):
-            return ("db", "write", base_str or method)
+            return ("db", "write", _db_chain_label(call_node))
         if method in DB_READ_METHODS and (tail in DB_BASES or any(p in DB_BASES for p in parts) or method in {"fetchone", "fetchall", "fetchmany", "executemany"}):
             op = "write" if method in {"execute", "executemany"} and call_node.args and isinstance(call_node.args[0], ast.Constant) and isinstance(call_node.args[0].value, str) and re.match(r"^\s*(INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b", call_node.args[0].value, re.I) else "read"
-            return ("db", op, base_str or method)
+            return ("db", op, _db_chain_label(call_node))
     return (None, None, None)
 
-def parse_routes(decorators):
+def parse_routes(decorators, router_prefixes=None):
     routes = []
+    router_prefixes = router_prefixes or {}
     for dec in decorators:
         if not isinstance(dec, ast.Call) or not isinstance(dec.func, ast.Attribute):
             continue
         attr = dec.func.attr.lower()
+        router_name = unparse(dec.func.value) or ""
         route_path = None
         if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
             route_path = dec.args[0].value
         if route_path is None:
             wanted_kw = "rule" if attr == "route" else "path"
-            for kw in dec.keywords:
-                if kw.arg == wanted_kw and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
-                    route_path = kw.value.value
-                    break
+            route_path = _extract_kw_str(dec, wanted_kw)
         if route_path is None:
             route_path = "/"
+        own_prefix = router_prefixes.get(router_name, "")
+        full_path = join_route_paths(own_prefix, route_path)
         if attr in FASTAPI_METHODS:
             if attr == "api_route":
                 methods = ["GET"]
@@ -171,16 +237,16 @@ def parse_routes(decorators):
                     if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
                         methods = [e.value.upper() for e in kw.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)] or ["GET"]
                 for m in methods:
-                    routes.append({"framework": "fastapi", "method": m, "path": route_path})
+                    routes.append({"framework": "fastapi", "method": m, "path": full_path, "router": router_name})
             else:
-                routes.append({"framework": "fastapi", "method": attr.upper(), "path": route_path})
+                routes.append({"framework": "fastapi", "method": attr.upper(), "path": full_path, "router": router_name})
         elif attr == "route":
             methods = ["GET"]
             for kw in dec.keywords:
                 if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
                     methods = [e.value.upper() for e in kw.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)] or ["GET"]
             for m in methods:
-                routes.append({"framework": "flask", "method": m, "path": route_path})
+                routes.append({"framework": "flask", "method": m, "path": full_path, "router": router_name})
     return routes
 
 def call_target(node):
@@ -231,6 +297,7 @@ def walk_fn_body(fn_node, lines, rel):
             return
         if isinstance(node, ast.Call):
             base, name = call_target(node)
+            ek = None
             if name:
                 ek, eo, el = classify_effect(node)
                 calls.append({
@@ -249,7 +316,19 @@ def walk_fn_body(fn_node, lines, rel):
                 collect_expr_calls(a, loop_id, False)
             for kw in node.keywords:
                 collect_expr_calls(kw.value, loop_id, False)
-            collect_expr_calls(node.func, loop_id, False)
+            # For chained DB calls (e.g. session.query("orders").filter_by(...).first()),
+            # don't emit duplicate DB effect entries for inner chain segments.
+            if ek == "db" and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call) and _is_db_call(node.func.value):
+                inner = node.func.value
+                while isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute) and _is_db_call(inner):
+                    for a in inner.args:
+                        collect_expr_calls(a, loop_id, False)
+                    for kw in inner.keywords:
+                        collect_expr_calls(kw.value, loop_id, False)
+                    inner = inner.func.value
+                collect_expr_calls(inner, loop_id, False)
+            else:
+                collect_expr_calls(node.func, loop_id, False)
             return
         for child in ast.iter_child_nodes(node):
             collect_expr_calls(child, loop_id, False)
@@ -296,13 +375,18 @@ def walk_fn_body(fn_node, lines, rel):
                 kind = "while" if isinstance(stmt, ast.While) else ("async for" if isinstance(stmt, ast.AsyncFor) else "for")
                 if isinstance(stmt, ast.While):
                     collect_expr_calls(stmt.test, lid)
-                    header = f"while {clip(unparse(stmt.test) or '', 60)}"
+                    test_text = norm_text(unparse(stmt.test) or "")
+                    full_header = f"while {test_text}"
+                    header = f"while {clip(test_text, 60)}"
                 else:
                     collect_expr_calls(stmt.iter, loop_id)
-                    header = f"{kind} {clip(unparse(stmt.target) or '', 30)} in {clip(unparse(stmt.iter) or '', 40)}"
+                    target_text = norm_text(unparse(stmt.target) or "")
+                    iter_text = norm_text(unparse(stmt.iter) or "")
+                    full_header = f"{kind} {target_text} in {iter_text}"
+                    header = f"{kind} {clip(target_text, 30)} in {clip(iter_text, 40)}"
                 loops.append({"id": lid, "kind": kind, "line": sl, "endLine": el})
                 sid = next_step_id()
-                step = {"id": sid, "kind": "loop", "label": header, "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": header}
+                step = {"id": sid, "kind": "loop", "label": header, "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": full_header}
                 if inside:
                     step["inside"] = inside
                 steps.append(step)
@@ -313,15 +397,33 @@ def walk_fn_body(fn_node, lines, rel):
 
             if isinstance(stmt, ast.If):
                 collect_expr_calls(stmt.test, loop_id)
-                header = f"if {clip(unparse(stmt.test) or '', 60)}"
+                test_text = norm_text(unparse(stmt.test) or "")
+                full_header = f"if {test_text}"
+                header = f"if {clip(test_text, 60)}"
                 sid = next_step_id()
-                step = {"id": sid, "kind": "branch", "label": header, "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": header}
+                step = {"id": sid, "kind": "branch", "label": header, "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": full_header}
                 if inside:
                     step["inside"] = inside
                 steps.append(step)
                 visit_stmts(stmt.body, loop_id, {"id": sid, "side": "yes"})
                 if stmt.orelse:
                     visit_stmts(stmt.orelse, loop_id, {"id": sid, "side": "no"})
+                continue
+
+            if isinstance(stmt, ast.Break):
+                sid = next_step_id()
+                step = {"id": sid, "kind": "step", "label": "break", "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": "break", "control": "break"}
+                if inside:
+                    step["inside"] = inside
+                steps.append(step)
+                continue
+
+            if isinstance(stmt, ast.Continue):
+                sid = next_step_id()
+                step = {"id": sid, "kind": "step", "label": "continue", "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": "continue", "control": "continue"}
+                if inside:
+                    step["inside"] = inside
+                steps.append(step)
                 continue
 
             if isinstance(stmt, ast.Try):
@@ -408,15 +510,17 @@ def parse_file(rel, src):
     try:
         tree = ast.parse(src, filename=rel)
     except SyntaxError as exc:
-        return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "error": f"line {exc.lineno}: {exc.msg}"}
+        return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "routerPrefixes": {}, "routerMounts": [], "error": f"line {exc.lineno}: {exc.msg}"}
     except (RecursionError, ValueError) as exc:
-        return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "error": f"{type(exc).__name__}: {exc}"}
+        return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "routerPrefixes": {}, "routerMounts": [], "error": f"{type(exc).__name__}: {exc}"}
 
     lines = src.splitlines()
     imports = []
     functions = []
     module_calls = []
     referenced = set()
+    router_prefixes = {}
+    router_mounts = []
 
     def collect_names(node):
         for n in ast.walk(node):
@@ -430,7 +534,7 @@ def parse_file(rel, src):
         full_name = f"{class_name}.{simple}" if class_name else simple
         params = [a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
         decs = [clip(unparse(d) or "", 80) for d in node.decorator_list]
-        routes = parse_routes(node.decorator_list)
+        routes = parse_routes(node.decorator_list, router_prefixes)
         calls, loops, returns, steps = walk_fn_body(node, lines, rel)
         functions.append({
             "name": full_name,
@@ -467,6 +571,27 @@ def parse_file(rel, src):
                         add_fn(item, stmt.name)
                 collect_names(stmt)
             else:
+                # Capture router/blueprint declarations with prefix/url_prefix.
+                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name) and isinstance(stmt.value, ast.Call):
+                    var_name = stmt.targets[0].id
+                    _, ctor = call_target(stmt.value)
+                    if ctor == "APIRouter":
+                        pref = _extract_kw_str(stmt.value, "prefix")
+                        if pref:
+                            router_prefixes[var_name] = pref
+                    elif ctor == "Blueprint":
+                        pref = _extract_kw_str(stmt.value, "url_prefix")
+                        if pref:
+                            router_prefixes[var_name] = pref
+                # Capture app.include_router(router, prefix=...) and app.register_blueprint(bp, url_prefix=...).
+                if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Attribute):
+                    mname = stmt.value.func.attr
+                    if mname in {"include_router", "register_blueprint"} and stmt.value.args:
+                        target_router = unparse(stmt.value.args[0]) or ""
+                        kw_name = "prefix" if mname == "include_router" else "url_prefix"
+                        pref = _extract_kw_str(stmt.value, kw_name) or ""
+                        if target_router and pref:
+                            router_mounts.append({"router": target_router, "prefix": pref})
                 collect_names(stmt)
                 for n in ast.walk(stmt):
                     if isinstance(n, ast.Call):
@@ -479,7 +604,7 @@ def parse_file(rel, src):
                                 "awaits": False, "loopId": None, "effectKind": ek, "effectOp": eo, "effectLabel": el,
                             })
     except (RecursionError, ValueError) as exc:
-        return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "error": f"{type(exc).__name__}: {exc}"}
+        return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "routerPrefixes": {}, "routerMounts": [], "error": f"{type(exc).__name__}: {exc}"}
 
     return {
         "path": rel,
@@ -487,6 +612,8 @@ def parse_file(rel, src):
         "functions": functions,
         "moduleCalls": module_calls,
         "referencedNames": sorted(referenced),
+        "routerPrefixes": router_prefixes,
+        "routerMounts": router_mounts,
     }
 
 payload = json.load(sys.stdin)
