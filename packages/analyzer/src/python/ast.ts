@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import os from 'node:os';
 
 export interface PyImport {
   module: string | null;
@@ -436,7 +437,11 @@ function findPython(): string | null {
   if (cachedPython !== undefined) return cachedPython;
   for (const bin of ['python3', 'python']) {
     try {
-      const version = execFileSync(bin, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 }).toString();
+      const version = execFileSync(bin, ['-I', '--version'], {
+        cwd: os.tmpdir(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 5_000,
+      }).toString();
       if (/^Python 3\./.test(version.trim())) {
         cachedPython = bin;
         return bin;
@@ -449,15 +454,25 @@ function findPython(): string | null {
   return null;
 }
 
-export function parsePythonFiles(files: { path: string; code: string }[]): { parsed: PyFileData[]; pythonMissing: boolean } {
+export function parsePythonFiles(files: { path: string; code: string }[]): {
+  parsed: PyFileData[];
+  pythonMissing: boolean;
+  error?: string;
+} {
   if (!files.length) return { parsed: [], pythonMissing: false };
   const bin = findPython();
   if (!bin) return { parsed: [], pythonMissing: true };
-  const raw = execFileSync(bin, ['-c', PY_AST_SCRIPT], {
-    input: JSON.stringify({ files }),
-    stdio: ['pipe', 'pipe', 'pipe'],
-    maxBuffer: 128 * 1024 * 1024,
-    timeout: 30_000,
-  }).toString('utf8');
-  return { parsed: JSON.parse(raw) as PyFileData[], pythonMissing: false };
+  try {
+    const raw = execFileSync(bin, ['-I', '-c', PY_AST_SCRIPT], {
+      cwd: os.tmpdir(),
+      input: JSON.stringify({ files }),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      maxBuffer: 128 * 1024 * 1024,
+      timeout: 30_000,
+    }).toString('utf8');
+    return { parsed: JSON.parse(raw) as PyFileData[], pythonMissing: false };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { parsed: [], pythonMissing: false, error: message };
+  }
 }
