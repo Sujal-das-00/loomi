@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Review AI-written code visually, and understand any codebase faster.</b><br>
-  Loomi draws your JavaScript or TypeScript project as a map, with the code beside it.<br>
+  Loomi draws your JavaScript, TypeScript or Python project as a map, with the code beside it.<br>
   See what the AI changed, where it fits and how it works, without untangling a wall of text.
 </p>
 
@@ -207,14 +207,14 @@ These come from reading the code, not running it. Check before you delete or rew
 
 | Area | Supported |
 | --- | --- |
-| Languages | JavaScript and TypeScript, including JSX and TSX |
-| Backend routes | Express, Fastify, Hono, Next.js |
+| Languages | JavaScript and TypeScript (including JSX and TSX), Python |
+| Backend routes | Express, Fastify, Hono, Next.js, FastAPI, Flask |
 | Frontend | React, with React Router or Next.js (`app` and `pages` folders) |
 | Shared state | React context |
 
 ### When Loomi will not help
 
-- **Other languages and frameworks.** Python, Go, Vue, Svelte and Astro are not mapped. A note says so when a folder has Vue, Svelte or Astro files.
+- **Other languages and frameworks.** Go, Rust, Vue, Svelte and Astro are not mapped. A note says so when a folder has Vue, Svelte or Astro files. Python analysis checks `python3`, then `python`, on `PATH` and requires Python 3.9 or later (otherwise Loomi adds a notice and skips `.py` files).
 - **State libraries.** Redux and Zustand stores are not shown as shared state.
 - **Routes built at runtime.** If a path is only known when the app runs, it cannot be listed. A note says where that happens.
 - **Measuring speed.** Loomi reads code and does not run it, so it cannot tell you how long anything takes.
@@ -260,7 +260,7 @@ npm run typecheck
 
 | Folder | What is in it |
 | --- | --- |
-| `packages/analyzer` | Reads a folder and returns the map. The format is in `src/schema.ts`. Everything specific to JS/TS is in `src/js`, so another language can sit beside it. |
+| `packages/analyzer` | Reads a folder and returns the map. The format is in `src/schema.ts`. Language front ends live in `src/js` and `src/python`. |
 | `packages/cli` | The `loomi` command and the local server. |
 | `packages/ui` | The page. |
 
