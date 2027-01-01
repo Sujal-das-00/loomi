@@ -143,7 +143,7 @@ function readPatch(file: ChangedFile, patch: string) {
 }
 
 /** What the analyzer reads: code, templates that name functions, and project settings. */
-const USEFUL = /\.(?:[cm]?[jt]s|[jt]sx|html?|vue|svelte|astro|ejs|hbs)$|(?:^|\/)(?:package\.json|[jt]sconfig[^/]*\.json|\.gitignore)$/;
+const USEFUL = /\.(?:[cm]?[jt]s|[jt]sx|py|html?|vue|svelte|astro|ejs|hbs)$|(?:^|\/)(?:package\.json|[jt]sconfig[^/]*\.json|\.gitignore)$/;
 const SETTINGS = ['.gitignore', 'package.json', 'tsconfig.json', 'tsconfig.base.json', 'jsconfig.json'];
 
 /** Unpacks the folder as it was at a commit, hands it to `use`, then removes it. */

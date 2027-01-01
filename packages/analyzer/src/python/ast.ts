@@ -1,0 +1,463 @@
+import { execFileSync } from 'node:child_process';
+
+export interface PyImport {
+  module: string | null;
+  name: string;
+  alias: string;
+  level: number;
+}
+
+export interface PyRoute {
+  framework: 'fastapi' | 'flask';
+  method: string;
+  path: string;
+}
+
+export interface PyCall {
+  name: string;
+  base: string | null;
+  text: string;
+  line: number;
+  endLine: number;
+  awaits: boolean;
+  loopId: string | null;
+  effectKind: 'db' | 'external_api' | null;
+  effectOp: 'read' | 'write' | null;
+  effectLabel: string | null;
+}
+
+export interface PyLoop {
+  id: string;
+  kind: 'for' | 'async for' | 'while';
+  line: number;
+  endLine: number;
+}
+
+export interface PyFlowStep {
+  id: string;
+  kind: 'step' | 'call' | 'loop' | 'branch' | 'try' | 'catch' | 'finally' | 'return' | 'throw';
+  label: string;
+  detail: string;
+  startLine: number;
+  endLine: number;
+  awaits: boolean;
+  touches?: 'db' | 'external_api';
+  callName?: string;
+  callBase?: string | null;
+  text: string;
+  inside?: { id: string; side: string };
+}
+
+export interface PyFunction {
+  name: string;
+  simpleName: string;
+  className: string | null;
+  startLine: number;
+  endLine: number;
+  async: boolean;
+  params: string[];
+  returnType: string | null;
+  decorators: string[];
+  routes: PyRoute[];
+  returns: string[];
+  calls: PyCall[];
+  loops: PyLoop[];
+  steps: PyFlowStep[];
+  hasDecorator: boolean;
+}
+
+export interface PyFileData {
+  path: string;
+  imports: PyImport[];
+  functions: PyFunction[];
+  moduleCalls: PyCall[];
+  referencedNames: string[];
+  error?: string;
+}
+
+const PY_AST_SCRIPT = String.raw`
+import ast, json, re, sys
+
+DB_WRITE_METHODS = {
+    "add", "add_all", "delete", "merge", "insert", "insert_one", "insert_many",
+    "update", "update_one", "update_many", "delete_one", "delete_many",
+    "bulk_save_objects", "commit", "flush", "save", "create", "bulk_create",
+}
+DB_READ_METHODS = {
+    "query", "get", "scalars", "scalar", "fetchone", "fetchall", "fetchmany",
+    "find", "find_one", "select", "filter", "filter_by", "first", "all",
+    "execute", "executemany",
+}
+DB_BASES = {"session", "db", "cursor", "conn", "connection", "engine", "collection", "objects", "repo", "repository"}
+HTTP_BASES = {"requests", "httpx", "aiohttp", "urllib", "client", "http_client"}
+HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "request", "urlopen", "send"}
+FASTAPI_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "api_route"}
+
+def clip(s, n=80):
+    s = re.sub(r"\s+", " ", (s or "")).strip()
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+def seg(src, node):
+    try:
+        return ast.get_source_segment(src, node) or ""
+    except Exception:
+        return ""
+
+def unparse(node):
+    if node is None:
+        return None
+    try:
+        return ast.unparse(node)
+    except Exception:
+        return None
+
+def classify_effect(call_node):
+    fn = call_node.func
+    if isinstance(fn, ast.Attribute):
+        method = fn.attr
+        base_str = unparse(fn.value) or ""
+        parts = base_str.lower().split(".")
+        tail = parts[-1] if parts else ""
+        if any(p in HTTP_BASES for p in parts) and method.lower() in HTTP_METHODS:
+            label = base_str
+            if call_node.args and isinstance(call_node.args[0], ast.Constant) and isinstance(call_node.args[0].value, str):
+                url = call_node.args[0].value
+                m = re.match(r"^https?://([^/]+)", url)
+                if m:
+                    label = m.group(1)
+            return ("external_api", "read", label)
+        if method in DB_WRITE_METHODS and (tail in DB_BASES or any(p in DB_BASES for p in parts) or method in {"insert_one", "update_one", "delete_one", "bulk_save_objects", "bulk_create"}):
+            return ("db", "write", base_str or method)
+        if method in DB_READ_METHODS and (tail in DB_BASES or any(p in DB_BASES for p in parts) or method in {"fetchone", "fetchall", "fetchmany", "executemany"}):
+            op = "write" if method in {"execute", "executemany"} and call_node.args and isinstance(call_node.args[0], ast.Constant) and isinstance(call_node.args[0].value, str) and re.match(r"^\s*(INSERT|UPDATE|DELETE|CREATE|DROP|ALTER)\b", call_node.args[0].value, re.I) else "read"
+            return ("db", op, base_str or method)
+    return (None, None, None)
+
+def parse_routes(decorators):
+    routes = []
+    for dec in decorators:
+        if not isinstance(dec, ast.Call) or not isinstance(dec.func, ast.Attribute):
+            continue
+        attr = dec.func.attr.lower()
+        route_path = "/"
+        if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+            route_path = dec.args[0].value
+        if attr in FASTAPI_METHODS:
+            if attr == "api_route":
+                methods = ["GET"]
+                for kw in dec.keywords:
+                    if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
+                        methods = [e.value.upper() for e in kw.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)] or ["GET"]
+                for m in methods:
+                    routes.append({"framework": "fastapi", "method": m, "path": route_path})
+            else:
+                routes.append({"framework": "fastapi", "method": attr.upper(), "path": route_path})
+        elif attr == "route":
+            methods = ["GET"]
+            for kw in dec.keywords:
+                if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
+                    methods = [e.value.upper() for e in kw.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)] or ["GET"]
+            for m in methods:
+                routes.append({"framework": "flask", "method": m, "path": route_path})
+    return routes
+
+def call_target(node):
+    fn = node.func
+    if isinstance(fn, ast.Name):
+        return (None, fn.id)
+    if isinstance(fn, ast.Attribute):
+        return (unparse(fn.value), fn.attr)
+    return (None, "")
+
+def walk_fn_body(fn_node, src, rel):
+    calls, loops, returns, steps = [], [], [], []
+    loop_seq = 0
+    step_seq = 0
+
+    def next_step_id():
+        nonlocal step_seq
+        step_seq += 1
+        return f"s{step_seq}"
+
+    def collect_expr_calls(node, loop_id, awaited=False):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return
+        if isinstance(node, ast.Await):
+            collect_expr_calls(node.value, loop_id, awaited=True)
+            return
+        if isinstance(node, ast.Call):
+            base, name = call_target(node)
+            if name:
+                ek, eo, el = classify_effect(node)
+                calls.append({
+                    "name": name,
+                    "base": base,
+                    "text": clip(unparse(node) or name, 120),
+                    "line": getattr(node, "lineno", 1),
+                    "endLine": getattr(node, "end_lineno", getattr(node, "lineno", 1)),
+                    "awaits": awaited,
+                    "loopId": loop_id,
+                    "effectKind": ek,
+                    "effectOp": eo,
+                    "effectLabel": el,
+                })
+            for a in node.args:
+                collect_expr_calls(a, loop_id, False)
+            for kw in node.keywords:
+                collect_expr_calls(kw.value, loop_id, False)
+            collect_expr_calls(node.func, loop_id, False)
+            return
+        for child in ast.iter_child_nodes(node):
+            collect_expr_calls(child, loop_id, False)
+
+    def find_first_call(node):
+        if isinstance(node, ast.Await):
+            c = find_first_call(node.value)
+            if c:
+                return (c[0], True)
+        if isinstance(node, ast.Call):
+            return (node, False)
+        if isinstance(node, ast.Assign):
+            return find_first_call(node.value)
+        if isinstance(node, ast.AnnAssign) and node.value:
+            return find_first_call(node.value)
+        if isinstance(node, ast.Expr):
+            return find_first_call(node.value)
+        return None
+
+    def visit_stmts(stmts, loop_id, inside):
+        nonlocal loop_seq
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            sl = getattr(stmt, "lineno", 1)
+            el = getattr(stmt, "end_lineno", sl)
+            raw = clip(seg(src, stmt) or unparse(stmt) or "", 100)
+
+            if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                loop_seq += 1
+                lid = f"loop:{rel}:{sl}:{loop_seq}"
+                kind = "while" if isinstance(stmt, ast.While) else ("async for" if isinstance(stmt, ast.AsyncFor) else "for")
+                if isinstance(stmt, ast.While):
+                    collect_expr_calls(stmt.test, loop_id)
+                    header = f"while {clip(unparse(stmt.test) or '', 60)}"
+                else:
+                    collect_expr_calls(stmt.iter, loop_id)
+                    header = f"{kind} {clip(unparse(stmt.target) or '', 30)} in {clip(unparse(stmt.iter) or '', 40)}"
+                loops.append({"id": lid, "kind": kind, "line": sl, "endLine": el})
+                sid = next_step_id()
+                step = {"id": sid, "kind": "loop", "label": header, "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": header}
+                if inside:
+                    step["inside"] = inside
+                steps.append(step)
+                visit_stmts(stmt.body, lid, {"id": sid, "side": "each"})
+                if stmt.orelse:
+                    visit_stmts(stmt.orelse, loop_id, {"id": sid, "side": "else"})
+                continue
+
+            if isinstance(stmt, ast.If):
+                collect_expr_calls(stmt.test, loop_id)
+                header = f"if {clip(unparse(stmt.test) or '', 60)}"
+                sid = next_step_id()
+                step = {"id": sid, "kind": "branch", "label": header, "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": header}
+                if inside:
+                    step["inside"] = inside
+                steps.append(step)
+                visit_stmts(stmt.body, loop_id, {"id": sid, "side": "yes"})
+                if stmt.orelse:
+                    visit_stmts(stmt.orelse, loop_id, {"id": sid, "side": "no"})
+                continue
+
+            if isinstance(stmt, ast.Try):
+                sid = next_step_id()
+                step = {"id": sid, "kind": "try", "label": "try", "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": "try"}
+                if inside:
+                    step["inside"] = inside
+                steps.append(step)
+                visit_stmts(stmt.body, loop_id, {"id": sid, "side": "try"})
+                for h in stmt.handlers:
+                    hsl = getattr(h, "lineno", sl)
+                    hel = getattr(h, "end_lineno", hsl)
+                    label = f"except {clip(unparse(h.type) or '', 40)}".strip()
+                    hs = next_step_id()
+                    steps.append({"id": hs, "kind": "catch", "label": label, "detail": "", "startLine": hsl, "endLine": hel, "awaits": False, "text": label, "inside": {"id": sid, "side": "catch"}})
+                    visit_stmts(h.body, loop_id, {"id": hs, "side": "catch"})
+                if stmt.finalbody:
+                    fs = next_step_id()
+                    steps.append({"id": fs, "kind": "finally", "label": "finally", "detail": "", "startLine": stmt.finalbody[0].lineno, "endLine": stmt.finalbody[-1].end_lineno, "awaits": False, "text": "finally", "inside": {"id": sid, "side": "finally"}})
+                    visit_stmts(stmt.finalbody, loop_id, {"id": fs, "side": "finally"})
+                continue
+
+            if isinstance(stmt, ast.With) or isinstance(stmt, ast.AsyncWith):
+                for item in stmt.items:
+                    collect_expr_calls(item.context_expr, loop_id)
+                visit_stmts(stmt.body, loop_id, inside)
+                continue
+
+            if isinstance(stmt, ast.Return):
+                if stmt.value is not None:
+                    collect_expr_calls(stmt.value, loop_id)
+                    returns.append(clip(unparse(stmt.value) or "", 60))
+                sid = next_step_id()
+                step = {"id": sid, "kind": "return", "label": raw or "return", "detail": "", "startLine": sl, "endLine": el, "awaits": isinstance(stmt.value, ast.Await), "text": raw or "return"}
+                if inside:
+                    step["inside"] = inside
+                steps.append(step)
+                continue
+
+            if isinstance(stmt, ast.Raise):
+                if stmt.exc is not None:
+                    collect_expr_calls(stmt.exc, loop_id)
+                sid = next_step_id()
+                step = {"id": sid, "kind": "throw", "label": raw or "raise", "detail": "", "startLine": sl, "endLine": el, "awaits": False, "text": raw or "raise"}
+                if inside:
+                    step["inside"] = inside
+                steps.append(step)
+                continue
+
+            # Ignore standalone docstrings.
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                continue
+
+            collect_expr_calls(stmt, loop_id)
+            fc = find_first_call(stmt)
+            sid = next_step_id()
+            step = {
+                "id": sid,
+                "kind": "call" if fc else "step",
+                "label": raw,
+                "detail": "",
+                "startLine": sl,
+                "endLine": el,
+                "awaits": bool(fc and fc[1]),
+                "text": raw,
+            }
+            if fc:
+                base, name = call_target(fc[0])
+                step["callName"] = name
+                step["callBase"] = base
+                ek, _, _ = classify_effect(fc[0])
+                if ek:
+                    step["touches"] = ek
+            if inside:
+                step["inside"] = inside
+            steps.append(step)
+
+    visit_stmts(fn_node.body, None, None)
+    return calls, loops, returns, steps
+
+def parse_file(rel, src):
+    try:
+        tree = ast.parse(src, filename=rel)
+    except SyntaxError as exc:
+        return {"path": rel, "imports": [], "functions": [], "moduleCalls": [], "referencedNames": [], "error": f"line {exc.lineno}: {exc.msg}"}
+
+    imports = []
+    functions = []
+    module_calls = []
+    referenced = set()
+
+    def collect_names(node):
+        for n in ast.walk(node):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                referenced.add(n.id)
+            elif isinstance(n, ast.Attribute):
+                referenced.add(n.attr)
+
+    def add_fn(node, class_name=None):
+        simple = node.name
+        full_name = f"{class_name}.{simple}" if class_name else simple
+        params = [a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
+        decs = [clip(unparse(d) or "", 80) for d in node.decorator_list]
+        routes = parse_routes(node.decorator_list)
+        calls, loops, returns, steps = walk_fn_body(node, src, rel)
+        functions.append({
+            "name": full_name,
+            "simpleName": simple,
+            "className": class_name,
+            "startLine": node.lineno,
+            "endLine": getattr(node, "end_lineno", node.lineno),
+            "async": isinstance(node, ast.AsyncFunctionDef),
+            "params": params,
+            "returnType": unparse(node.returns),
+            "decorators": decs,
+            "routes": routes,
+            "returns": returns[:4],
+            "calls": calls,
+            "loops": loops,
+            "steps": steps,
+            "hasDecorator": bool(node.decorator_list),
+        })
+
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                imports.append({"module": None, "name": alias.name, "alias": alias.asname or alias.name.split(".")[0], "level": 0})
+        elif isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                imports.append({"module": stmt.module, "name": alias.name, "alias": alias.asname or alias.name, "level": stmt.level or 0})
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add_fn(stmt)
+            collect_names(stmt)
+        elif isinstance(stmt, ast.ClassDef):
+            for item in stmt.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    add_fn(item, stmt.name)
+            collect_names(stmt)
+        else:
+            collect_names(stmt)
+            for n in ast.walk(stmt):
+                if isinstance(n, ast.Call):
+                    base, name = call_target(n)
+                    if name:
+                        ek, eo, el = classify_effect(n)
+                        module_calls.append({
+                            "name": name, "base": base, "text": clip(unparse(n) or name, 120),
+                            "line": getattr(n, "lineno", 1), "endLine": getattr(n, "end_lineno", getattr(n, "lineno", 1)),
+                            "awaits": False, "loopId": None, "effectKind": ek, "effectOp": eo, "effectLabel": el,
+                        })
+
+    return {
+        "path": rel,
+        "imports": imports,
+        "functions": functions,
+        "moduleCalls": module_calls,
+        "referencedNames": sorted(referenced),
+    }
+
+payload = json.load(sys.stdin)
+out = [parse_file(f["path"], f["code"]) for f in payload["files"]]
+sys.stdout.write(json.dumps(out))
+`;
+
+let cachedPython: string | null | undefined;
+
+function findPython(): string | null {
+  if (cachedPython !== undefined) return cachedPython;
+  for (const bin of ['python3', 'python']) {
+    try {
+      const version = execFileSync(bin, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 }).toString();
+      if (/^Python 3\./.test(version.trim())) {
+        cachedPython = bin;
+        return bin;
+      }
+    } catch {
+      // Try next binary.
+    }
+  }
+  cachedPython = null;
+  return null;
+}
+
+export function parsePythonFiles(files: { path: string; code: string }[]): { parsed: PyFileData[]; pythonMissing: boolean } {
+  if (!files.length) return { parsed: [], pythonMissing: false };
+  const bin = findPython();
+  if (!bin) return { parsed: [], pythonMissing: true };
+  const raw = execFileSync(bin, ['-c', PY_AST_SCRIPT], {
+    input: JSON.stringify({ files }),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    maxBuffer: 128 * 1024 * 1024,
+    timeout: 30_000,
+  }).toString('utf8');
+  return { parsed: JSON.parse(raw) as PyFileData[], pythonMissing: false };
+}

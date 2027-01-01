@@ -2,10 +2,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import ignore, { type Ignore } from 'ignore';
 
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'bower_components', '__snapshots__']);
+const SKIP_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'bower_components',
+  '__snapshots__',
+  '__pycache__',
+  'venv',
+  'site-packages',
+]);
 /** Generated when beside a package.json; anywhere else (src/vendor, src/build) it is source. */
 const OUTPUT_DIRS = new Set(['build', 'out', 'coverage']);
 const CODE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const PYTHON = /\.py$/;
 const TEMPLATE = /\.(?:html?|vue|svelte|astro|ejs|hbs)$/;
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_FILES = 6000;
@@ -13,6 +22,8 @@ const MAX_FILES = 6000;
 export interface WalkResult {
   /** Absolute path -> source text. */
   code: Map<string, string>;
+  /** Absolute path -> Python source text. */
+  pyCode: Map<string, string>;
   /** Text of templates that can reference functions by name (inline scripts, SFCs). */
   templates: string[];
   packageJsons: string[];
@@ -69,7 +80,7 @@ function looksMinified(text: string): boolean {
 }
 
 export function walk(root: string): WalkResult {
-  const result: WalkResult = { code: new Map(), templates: [], packageJsons: [], tsconfigs: [], notices: [] };
+  const result: WalkResult = { code: new Map(), pyCode: new Map(), templates: [], packageJsons: [], tsconfigs: [], notices: [] };
   let tooLarge = 0;
   let minified = 0;
   let unreadable = 0;
@@ -92,7 +103,7 @@ export function walk(root: string): WalkResult {
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+        if (SKIP_DIRS.has(entry.name) || entry.name.startsWith('.') || entry.name.endsWith('.egg-info')) continue;
         if (isIgnored(rules, full, true)) continue;
         if (isPackage && OUTPUT_DIRS.has(entry.name)) output.push(toPosix(path.relative(root, full)));
         else visit(full, rules);
@@ -103,27 +114,29 @@ export function walk(root: string): WalkResult {
       else if (/^[jt]sconfig(\..+)?\.json$/.test(entry.name)) result.tsconfigs.push(full);
 
       const isCode = CODE.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name);
+      const isPython = PYTHON.test(entry.name);
       const isTemplate = TEMPLATE.test(entry.name);
-      if (!isCode && !isTemplate) continue;
+      if (!isCode && !isPython && !isTemplate) continue;
       if (/\.min\.[cm]?js$/.test(entry.name)) {
         minified++;
         continue;
       }
-      if (isCode && result.code.size >= MAX_FILES) {
+      if ((isCode || isPython) && result.code.size + result.pyCode.size >= MAX_FILES) {
         capped = true;
         continue;
       }
       try {
         if (fs.statSync(full).size > MAX_FILE_BYTES) {
-          if (isCode) tooLarge++;
+          if (isCode || isPython) tooLarge++;
           continue;
         }
         const text = fs.readFileSync(full, 'utf8');
         if (isTemplate) {
           result.templates.push(text);
           if (/\.(?:vue|svelte|astro)$/.test(entry.name)) singleFile.push(path.extname(entry.name));
-        }
-        else if (looksMinified(text)) minified++;
+        } else if (isPython) {
+          result.pyCode.set(full, text);
+        } else if (looksMinified(text)) minified++;
         else result.code.set(full, text);
       } catch {
         unreadable++;
